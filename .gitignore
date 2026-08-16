@@ -1,0 +1,26 @@
+.build/
+.swiftpm/
+dist/
+.DS_Store
+
+# Local Codex data and monitor indexes
+.codex/
+sessions/
+*.jsonl
+index-v*.json
+real-index*.json
+
+# Credentials and local environment
+.env
+.env.*
+*.pem
+*.p12
+*.key
+auth.json
+
+# Local databases and IDE state
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+xcuserdata/
+*.xcuserstate
