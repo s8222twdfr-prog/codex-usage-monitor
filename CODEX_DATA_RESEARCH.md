@@ -17,7 +17,7 @@ The `threads` table contains session metadata such as ID, rollout path, timestam
 
 ### `~/.codex/session_index.jsonl`
 
-Observed fields were `id`, `thread_name`, and `updated_at`. It is not sufficient for token or quota monitoring and is not used.
+Observed fields were `id`, `thread_name`, and `updated_at`. It is not sufficient for token or quota monitoring, but the app now uses the local `id → thread_name` mapping solely to label root conversations. It does not retain prompt or response bodies.
 
 ## Verified schemas
 
@@ -46,11 +46,34 @@ The current model is emitted in a `turn_context` payload:
   "type": "turn_context",
   "payload": {
     "model": "gpt-5.6-sol",
+    "effort": "high",
     "cwd": "/path/to/project",
     "turn_id": "<turn-id>"
   }
 }
 ```
+
+Spawned task hierarchy is emitted in session metadata. The monitor stores only identifiers and hierarchy labels, never the task prompt:
+
+```json
+{
+  "payload": {
+    "id": "<child-session-id>",
+    "source": {
+      "subagent": {
+        "thread_spawn": {
+          "parent_thread_id": "<parent-session-id>",
+          "depth": 1,
+          "agent_path": "research",
+          "agent_nickname": "Research"
+        }
+      }
+    }
+  }
+}
+```
+
+`thread_settings_applied` can repeat the effective model, `reasoning_effort`, and service tier. Observed effort values include `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. `task_started` and `task_complete` provide lifecycle state used for the “运行中” indicator. A task is shown as running only while its latest lifecycle state is active and its rollout has been updated recently, preventing stale interrupted sessions from appearing permanently active.
 
 ### Token usage
 
@@ -96,21 +119,38 @@ Historical logs contained several window shapes, but the current product only su
 
 ```json
 {
+  "limit_id": "codex",
+  "limit_name": null,
   "primary": { "used_percent": 11.0, "window_minutes": 10080, "resets_at": 1700500000 },
   "secondary": null
 }
 ```
 
-The parser classifies by `window_minutes`, not by primary/secondary position:
+The same window length can belong to a different, model-specific quota:
 
-- 10,080 minutes → weekly window
+```json
+{
+  "limit_id": "codex_bengalfox",
+  "limit_name": "GPT-5.3-Codex-Spark",
+  "primary": { "used_percent": 0.0, "window_minutes": 10080, "resets_at": 1700600000 },
+  "secondary": null
+}
+```
+
+The parser classifies by `limit_id` and `window_minutes`, not by primary/secondary position:
+
+- `limit_id = codex` plus 10,080 minutes → global weekly window
+- missing `limit_id` plus 10,080 minutes → legacy-compatible global weekly fallback
+- other named limits, including `codex_bengalfox` → excluded from the global quota and planning history
 - other durations → ignored by the current product
 
 The UI calculates `remaining = 100 - used_percent`. It never derives quota from Token counts.
 
+For planning, schema v6 stores timestamped weekly quota samples together with `limit_id` and `limit_name`. During fast historical bootstrap it reads the prefix and latest usable snapshot of each rollout instead of scanning every rate-limit line in multi-gigabyte archives; newly appended events are then recorded incrementally. Observed reset timestamps for the active cycle can differ by about one second, so samples within five seconds of the latest reset are treated as one cycle. The authoritative value remains the latest cumulative `used_percent` from `limit_id = codex`; daily bars are derived from changes between captured samples.
+
 ### Compaction
 
-Both `context_compacted` event messages and `compaction` response items were found. The monitor records count and most recent timestamp without retaining compacted content.
+Both `context_compacted` event messages and `compaction` response items were found. The monitor records count and most recent timestamp without retaining compacted content. Fast bootstrap uses a chunked structural scan across the complete file so compactions beyond the first metadata block are not missed.
 
 ## Metric classification
 
@@ -118,15 +158,25 @@ Both `context_compacted` event messages and `compaction` response items were fou
 |---|---|---|
 | Session token totals and components | Exact | Latest cumulative `total_token_usage` |
 | New token deltas | Exact | Difference between successive cumulative totals |
-| Weekly used and remaining | Exact | Codex 10,080-minute `rate_limits` event plus arithmetic complement |
+| Weekly used and remaining | Exact | `limit_id = codex` 10,080-minute `rate_limits` event plus arithmetic complement |
 | Reset time/countdown | Exact/Derived | `resets_at`; countdown is local time arithmetic |
-| Model/project/session timestamps | Exact/Derived | Event metadata; project is the cwd basename |
-| Context pressure | Derived | Latest request input ÷ `model_context_window` |
+| Weekly cumulative plan | Derived | Linear elapsed-time reference across the authoritative 10,080-minute reset window |
+| Daily quota use | Derived | Positive change between timestamped cumulative weekly quota samples, aligned to 24-hour cycle segments |
+| Dynamic daily suggestion | Derived | Remaining percentage divided by remaining 24-hour equivalents |
+| Cycle-end projection | Estimated | Current cumulative percentage divided by elapsed-cycle fraction; hidden during the first six hours |
+| Model/project/session timestamps | Exact/Derived | Event metadata; project identity is the standardized full cwd; the UI shows its basename |
+| Parent/child task hierarchy | Exact | `thread_spawn.parent_thread_id`, depth, path and optional nickname |
+| Conversation title | Exact | Local `session_index.jsonl` ID-to-name mapping |
+| Model/reasoning-effort breakdown | Exact/Derived | Effective turn context bound to each cumulative Token delta; fast historical snapshots use the latest observed setting |
+| Running task state | Exact/Derived | Lifecycle event plus a recent-activity guard |
+| Context pressure | Derived | Latest request input ÷ `model_context_window`; UI labels this as a recent-request estimate rather than authoritative retained context |
 | Cache ratio | Derived | Cached input ÷ input |
 | Today/history after install | Exact | Timestamped cumulative deltas |
 | Pre-install day attribution after fast bootstrap | Derived | Latest cumulative snapshot assigned to latest event day |
-| API-equivalent cost | Unavailable | Deliberately not implemented |
+| API-equivalent cost | Estimated | Model/tier/context-aware public API rates applied separately to uncached input, cache read/write and output |
 | Token-to-Codex-quota conversion | Unavailable | No reliable conversion exists |
+
+API-equivalent cost is intentionally separate from Codex subscription usage. It excludes tool-call fees and any billing metadata not present in the rollout. Unknown or inferred models are surfaced as partial/approximate estimates instead of being silently assigned a price. Pricing snapshot: 2026-08-16, from <https://developers.openai.com/api/docs/pricing>.
 
 ## Permissions
 
@@ -136,10 +186,13 @@ The Swift Package build is not App-Sandbox entitled. It reads `~/.codex` using n
 
 - Tolerant `CodexEventParser` with optional fields and unknown-event handling
 - Strict `TokenAccumulator` based on cumulative deltas
-- Fast bootstrap from session prefix + latest token snapshot
+- Fast bootstrap from session prefix + latest token/lifecycle snapshots, followed by parent-model inheritance for spawned tasks that omit their model
+- Project → conversation → linked-subtask aggregation; unlinked automated tasks remain in project totals without being assigned to an invented parent conversation
 - Persistent per-file byte offsets
 - Streaming full rebuild with 1MB per-line cap, which skips huge content lines
-- File-system watch of the active rollout/current-day folder plus a 60-second discovery fallback
-- Local Codable index containing only numeric usage metadata and project/session identifiers
+- File-system watch of the active rollout/current-day folder plus a five-minute discovery fallback
+- Local Codable schema-v6 index containing only numeric usage metadata, identified global-quota snapshots, and project/session identifiers
 
-Official OpenAI model documentation distinguishes input, cached input, and output pricing and separately documents reasoning-token support. That reinforces the decision not to collapse all token classes into an invented quota or cost figure: <https://developers.openai.com/api/docs/models/gpt-5-codex>.
+The v6 migration on the 5.2GB development archive completed in about 19 seconds using sparse historical quota sampling, versus roughly 64 seconds when every historical rate-limit line was parsed. Its rebuilt history contained only `limit_id = codex`; an interleaved 0% Spark event could no longer overwrite the verified 20% global quota. Subsequent incremental startup returned to about one second on the same machine. This preserves accurate current cumulative quota and a useful planning history without turning ordinary startup into a full archival analytics scan.
+
+Official OpenAI pricing distinguishes input, cached input, cache write and output pricing. The estimator preserves those classes and never converts Token totals into an invented Codex quota percentage: <https://developers.openai.com/api/docs/pricing>.

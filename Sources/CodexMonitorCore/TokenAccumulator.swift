@@ -19,6 +19,7 @@ public struct TokenAccumulator: Sendable {
                 delta = TokenUsage(
                     input: next.input - previous.input,
                     cached: next.cached - previous.cached,
+                    cacheWrite: next.cacheWrite - previous.cacheWrite,
                     output: next.output - previous.output,
                     reasoning: next.reasoning - previous.reasoning,
                     total: next.total - previous.total
@@ -39,6 +40,7 @@ public struct TokenAccumulator: Sendable {
     private static func isMonotonic(_ next: TokenUsage, after previous: TokenUsage) -> Bool {
         next.input >= previous.input &&
         next.cached >= previous.cached &&
+        next.cacheWrite >= previous.cacheWrite &&
         next.output >= previous.output &&
         next.reasoning >= previous.reasoning &&
         next.total >= previous.total

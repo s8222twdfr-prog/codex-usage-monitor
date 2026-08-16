@@ -11,6 +11,25 @@ public enum UsageFormatters {
 
     public static func exactTokens(_ value: Int64) -> String { value.formatted() }
 
+    public static func percent(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(1))) + "%"
+    }
+
+    public static func signedPercent(_ value: Double) -> String {
+        value.formatted(.number.sign(strategy: .always()).precision(.fractionLength(1))) + "%"
+    }
+
+    public static func usd(_ value: Double) -> String {
+        let maximumDigits = abs(value) >= 1 ? 2 : 4
+        return value.formatted(.currency(code: "USD").precision(.fractionLength(2...maximumDigits)))
+    }
+
+    public static func cost(_ estimate: CostEstimate) -> String {
+        guard estimate.hasKnownCost else { return estimate.isPartial ? "未计价" : "$0.00" }
+        let prefix = estimate.isPartial ? "≥ " : (estimate.isApproximate ? "≈ " : "")
+        return prefix + usd(estimate.knownUSD)
+    }
+
     public static func countdown(to date: Date?, now: Date = Date()) -> String {
         guard let date else { return "重置时间不可用" }
         let seconds = max(0, Int(date.timeIntervalSince(now)))
