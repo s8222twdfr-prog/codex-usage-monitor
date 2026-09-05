@@ -13,13 +13,15 @@ public enum ParsedCodexEvent: Equatable, Sendable {
 }
 
 public struct SessionSourceMetadata: Equatable, Sendable {
+    public var forkedFromID: String?
     public var kind: String?
     public var parentSessionID: String?
     public var depth: Int?
     public var agentPath: String?
     public var agentNickname: String?
 
-    public init(kind: String? = nil, parentSessionID: String? = nil, depth: Int? = nil, agentPath: String? = nil, agentNickname: String? = nil) {
+    public init(forkedFromID: String? = nil, kind: String? = nil, parentSessionID: String? = nil, depth: Int? = nil, agentPath: String? = nil, agentNickname: String? = nil) {
+        self.forkedFromID = forkedFromID
         self.kind = kind
         self.parentSessionID = parentSessionID
         self.depth = depth
@@ -41,13 +43,11 @@ public struct CodexEventParser: Sendable {
         switch envelope.type {
         case "session_meta":
             guard let id = envelope.payload?.id else { return .unknown }
-            return .sessionMeta(
-                id: id,
-                cwd: envelope.payload?.cwd,
-                source: envelope.payload?.source?.metadata(threadSource: envelope.payload?.threadSource) ??
-                    SessionSourceMetadata(kind: envelope.payload?.threadSource),
-                timestamp: timestamp
-            )
+            var source = envelope.payload?.source?.metadata(threadSource: envelope.payload?.threadSource) ??
+                SessionSourceMetadata(kind: envelope.payload?.threadSource)
+            source.forkedFromID = envelope.payload?.forkedFromID
+            source.parentSessionID = envelope.payload?.parentThreadID ?? source.parentSessionID
+            return .sessionMeta(id: id, cwd: envelope.payload?.cwd, source: source, timestamp: timestamp)
         case "turn_context":
             return .turnContext(
                 model: envelope.payload?.model,
@@ -104,7 +104,7 @@ public struct CodexEventParser: Sendable {
         }
         return [rateLimits.primary, rateLimits.secondary].compactMap { item in
             guard let item else { return nil }
-            guard (9_000...11_000).contains(item.windowMinutes) else { return nil }
+            guard item.windowMinutes == 10_080, item.usedPercent.isFinite, (0...100).contains(item.usedPercent) else { return nil }
             return QuotaWindow(
                 kind: .weekly,
                 limitID: rateLimits.limitID,
@@ -137,8 +137,12 @@ private struct Payload: Decodable {
     let threadSource: String?
     let turnID: String?
     let threadSettings: ThreadSettings?
+    let forkedFromID: String?
+    let parentThreadID: String?
 
     enum CodingKeys: String, CodingKey {
+        case forkedFromID = "forked_from_id"
+        case parentThreadID = "parent_thread_id"
         case type, id, cwd, model, effort, info, source
         case reasoningEffort = "reasoning_effort"
         case rateLimits = "rate_limits"
@@ -146,6 +150,24 @@ private struct Payload: Decodable {
         case turnID = "turn_id"
         case threadSettings = "thread_settings"
     }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try? c.decode(String.self, forKey: .type)
+        id = try? c.decode(String.self, forKey: .id)
+        cwd = try? c.decode(String.self, forKey: .cwd)
+        model = try? c.decode(String.self, forKey: .model)
+        effort = try? c.decode(String.self, forKey: .effort)
+        reasoningEffort = try? c.decode(String.self, forKey: .reasoningEffort)
+        info = try? c.decode(TokenInfo.self, forKey: .info)
+        rateLimits = try? c.decode(RateLimits.self, forKey: .rateLimits)
+        source = try? c.decode(SessionSourcePayload.self, forKey: .source)
+        threadSource = try? c.decode(String.self, forKey: .threadSource)
+        turnID = try? c.decode(String.self, forKey: .turnID)
+        threadSettings = try? c.decode(ThreadSettings.self, forKey: .threadSettings)
+        forkedFromID = try? c.decode(String.self, forKey: .forkedFromID)
+        parentThreadID = try? c.decode(String.self, forKey: .parentThreadID)
+    }
+
 }
 
 private enum SessionSourcePayload: Decodable {
@@ -231,15 +253,22 @@ private struct TokenInfo: Decodable {
         case lastTokenUsage = "last_token_usage"
         case modelContextWindow = "model_context_window"
     }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        totalTokenUsage = try? c.decode(RawTokenUsage.self, forKey: .totalTokenUsage)
+        lastTokenUsage = try? c.decode(RawTokenUsage.self, forKey: .lastTokenUsage)
+        modelContextWindow = try? c.decode(Int64.self, forKey: .modelContextWindow)
+    }
+
 }
 
 private struct RawTokenUsage: Decodable {
-    let inputTokens: Int64
-    let cachedInputTokens: Int64
+    let inputTokens: Int64?
+    let cachedInputTokens: Int64?
     let cacheWriteInputTokens: Int64?
-    let outputTokens: Int64
-    let reasoningOutputTokens: Int64
-    let totalTokens: Int64
+    let outputTokens: Int64?
+    let reasoningOutputTokens: Int64?
+    let totalTokens: Int64?
 
     enum CodingKeys: String, CodingKey {
         case inputTokens = "input_tokens"
@@ -250,16 +279,27 @@ private struct RawTokenUsage: Decodable {
         case totalTokens = "total_tokens"
     }
 
-    var value: TokenUsage {
-        TokenUsage(
-            input: inputTokens,
-            cached: cachedInputTokens,
-            cacheWrite: cacheWriteInputTokens ?? 0,
-            output: outputTokens,
-            reasoning: reasoningOutputTokens,
-            total: totalTokens
-        )
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        inputTokens = try? c.decode(Int64.self, forKey: .inputTokens)
+        cachedInputTokens = try? c.decode(Int64.self, forKey: .cachedInputTokens)
+        cacheWriteInputTokens = try? c.decode(Int64.self, forKey: .cacheWriteInputTokens)
+        outputTokens = try? c.decode(Int64.self, forKey: .outputTokens)
+        reasoningOutputTokens = try? c.decode(Int64.self, forKey: .reasoningOutputTokens)
+        totalTokens = try? c.decode(Int64.self, forKey: .totalTokens)
     }
+
+    var value: TokenUsage {
+        var missing: Set<String> = []
+        for (name, value) in [("input", inputTokens), ("cached", cachedInputTokens), ("cacheWrite", cacheWriteInputTokens), ("output", outputTokens), ("reasoning", reasoningOutputTokens), ("total", totalTokens)] {
+            if value == nil { missing.insert(name) }
+        }
+        return TokenUsage(input: inputTokens ?? 0, cached: cachedInputTokens ?? 0,
+                          cacheWrite: cacheWriteInputTokens ?? 0, output: outputTokens ?? 0,
+                          reasoning: reasoningOutputTokens ?? 0, total: totalTokens ?? 0,
+                          missingFields: missing)
+    }
+
 }
 
 private struct RateLimits: Decodable {
@@ -290,8 +330,7 @@ private struct RateLimitWindow: Decodable {
 public enum DateParser {
     public static func parse(_ string: String?) -> Date? {
         guard let string else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: string) ?? ISO8601DateFormatter().date(from: string)
+        return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(string)) ??
+            (try? Date.ISO8601FormatStyle().parse(string))
     }
 }

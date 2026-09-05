@@ -14,14 +14,16 @@ public struct TokenUsage: Codable, Equatable, Sendable {
     public var output: Int64
     public var reasoning: Int64
     public var total: Int64
+    public var missingFields: Set<String>?
 
-    public init(input: Int64 = 0, cached: Int64 = 0, cacheWrite: Int64 = 0, output: Int64 = 0, reasoning: Int64 = 0, total: Int64 = 0) {
+    public init(input: Int64 = 0, cached: Int64 = 0, cacheWrite: Int64 = 0, output: Int64 = 0, reasoning: Int64 = 0, total: Int64 = 0, missingFields: Set<String>? = nil) {
         self.input = input
         self.cached = cached
         self.cacheWrite = cacheWrite
         self.output = output
         self.reasoning = reasoning
         self.total = total
+        self.missingFields = missingFields?.isEmpty == true ? nil : missingFields
     }
 
     public static let zero = TokenUsage()
@@ -33,18 +35,32 @@ public struct TokenUsage: Codable, Equatable, Sendable {
             cacheWrite: lhs.cacheWrite + rhs.cacheWrite,
             output: lhs.output + rhs.output,
             reasoning: lhs.reasoning + rhs.reasoning,
-            total: lhs.total + rhs.total
+            total: lhs.total + rhs.total,
+            missingFields: (lhs.missingFields ?? []).union(rhs.missingFields ?? [])
         )
     }
 
     public static func += (lhs: inout TokenUsage, rhs: TokenUsage) { lhs = lhs + rhs }
 
-    public var cacheRatio: Double? {
-        guard input > 0 else { return nil }
-        return min(max(Double(cached) / Double(input), 0), 1)
+    public static func - (lhs: TokenUsage, rhs: TokenUsage) -> TokenUsage {
+        TokenUsage(input: lhs.input - rhs.input, cached: lhs.cached - rhs.cached,
+                   cacheWrite: lhs.cacheWrite - rhs.cacheWrite, output: lhs.output - rhs.output,
+                   reasoning: lhs.reasoning - rhs.reasoning, total: lhs.total - rhs.total,
+                   missingFields: (lhs.missingFields ?? []).union(rhs.missingFields ?? []))
     }
 
+    public var cacheRatio: Double? {
+        guard input > 0, cached >= 0, cached <= input,
+              !["input", "cached", "accounting"].contains(where: { missingFields?.contains($0) == true }) else { return nil }
+        return Double(cached) / Double(input)
+    }
+    public var hasNegativeComponent: Bool { [input, cached, cacheWrite, output, reasoning, total].contains { $0 < 0 } }
+    public var hasValidTotals: Bool {
+        !hasNegativeComponent && total == input + output && !["input", "output", "total"].contains { missingFields?.contains($0) == true }
+    }
+    public var hasChanges: Bool { [input, cached, cacheWrite, output, reasoning, total].contains { $0 != 0 } }
     public var uncachedInput: Int64 { max(0, input - cached - cacheWrite) }
+
 }
 
 public enum UsageMetric: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -83,6 +99,7 @@ public struct UsagePoint: Codable, Identifiable, Equatable, Sendable {
     public var reasoningEffort: String?
     public var serviceTier: String?
     public var isLongContext: Bool?
+    public var attribution: String?
 
     public init(
         id: UUID = UUID(),
@@ -91,7 +108,8 @@ public struct UsagePoint: Codable, Identifiable, Equatable, Sendable {
         model: String? = nil,
         reasoningEffort: String? = nil,
         serviceTier: String? = nil,
-        isLongContext: Bool? = nil
+        isLongContext: Bool? = nil,
+        attribution: String? = nil
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -100,6 +118,7 @@ public struct UsagePoint: Codable, Identifiable, Equatable, Sendable {
         self.reasoningEffort = reasoningEffort
         self.serviceTier = serviceTier
         self.isLongContext = isLongContext
+        self.attribution = attribution
     }
 }
 
@@ -141,6 +160,12 @@ public struct QuotaWindow: Codable, Equatable, Sendable {
         self.resetsAt = resetsAt
         self.capturedAt = capturedAt
         self.reliability = reliability
+    }
+
+    public func isCurrent(at now: Date = Date()) -> Bool {
+        guard let resetsAt else { return false }
+        return resetsAt > now && capturedAt <= now && windowMinutes == 10080 &&
+            capturedAt >= resetsAt.addingTimeInterval(-Double(windowMinutes) * 60)
     }
 
     public var remainingPercent: Double { max(0, 100 - usedPercent) }
@@ -189,6 +214,13 @@ public struct QuotaUsageSample: Codable, Equatable, Sendable {
     }
 }
 
+public struct AccountingAnomaly: Codable, Equatable, Sendable {
+    public var timestamp: Date?
+    public var previous: TokenUsage?
+    public var reported: TokenUsage
+    public var reason: String
+}
+
 public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var id: String
     public var filePath: String
@@ -199,6 +231,9 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var modelIsInferred: Bool
     public var reasoningEffort: String?
     public var serviceTier: String?
+    public var forkedFromID: String?
+    public var inheritedUsage: TokenUsage?
+    public var isReadingInheritedHistory: Bool?
     public var sourceKind: String?
     public var parentSessionID: String?
     public var agentDepth: Int?
@@ -217,6 +252,16 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var compactionCount: Int
     public var lastCompactionAt: Date?
     public var usagePoints: [UsagePoint]
+    public var adjustments: [UsagePoint]?
+    public var lastReportedCumulative: TokenUsage?
+    public var lastUsageAt: Date?
+    public var lastUsageTurnID: String?
+    public var awaitingFirstUsage: Bool?
+    public var accountingIssue: String?
+    public var accountingAnomalies: [AccountingAnomaly]?
+    public var sourceIssue: String?
+    public var needsBackfill: Bool?
+    public var pricingSummary: CostEstimate?
 
     public init(
         id: String,
@@ -274,6 +319,15 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         self.compactionCount = compactionCount
         self.lastCompactionAt = lastCompactionAt
         self.usagePoints = usagePoints
+    }
+
+    public var allUsagePoints: [UsagePoint] { usagePoints + (adjustments ?? []) }
+    public var distributionIsComplete: Bool { isFullyIndexed && accountingIssue == nil && sourceIssue == nil && !(needsBackfill ?? false) }
+    public var qualityLabel: String {
+        if let sourceIssue { return sourceIssue }
+        if let accountingIssue { return accountingIssue }
+        if usagePoints.contains(where: { $0.attribution != nil }) { return "部分历史未归属" }
+        return distributionIsComplete ? "完整历史" : "历史待补齐"
     }
 
     public var contextUsed: Int64? {
@@ -341,7 +395,10 @@ public struct DailyUsage: Identifiable, Equatable, Sendable {
 }
 
 public struct IndexState: Codable, Equatable, Sendable {
-    public var schemaVersion: Int = 6
+    public var schemaVersion: Int = 7
+    public var parserVersion: Int? = 2
+    public var dataDirectoryIdentity: String?
+    public var sourceStamps: [String: SourceStamp]?
     public var offsets: [String: Int64] = [:]
     public var pathToSession: [String: String] = [:]
     public var sessions: [String: SessionRecord] = [:]
@@ -361,6 +418,7 @@ public struct MonitorSnapshot: Sendable {
     public var malformedLineCount: Int
     public var isIndexing: Bool
     public var lastRefresh: Date?
+    public var indexingIssues: [String] = []
 
     public init(
         sessions: [SessionRecord] = [],
@@ -369,7 +427,8 @@ public struct MonitorSnapshot: Sendable {
         daily: [DailyUsage] = [],
         malformedLineCount: Int = 0,
         isIndexing: Bool = false,
-        lastRefresh: Date? = nil
+        lastRefresh: Date? = nil,
+        indexingIssues: [String] = []
     ) {
         self.sessions = sessions
         self.quotaByKind = quotaByKind
@@ -378,6 +437,7 @@ public struct MonitorSnapshot: Sendable {
         self.malformedLineCount = malformedLineCount
         self.isIndexing = isIndexing
         self.lastRefresh = lastRefresh
+        self.indexingIssues = indexingIssues
     }
 
     public var currentSession: SessionRecord? {

@@ -6,7 +6,8 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "CodexMonitorCore", targets: ["CodexMonitorCore"]),
-        .executable(name: "CodexMonitor", targets: ["CodexMonitorApp"])
+        .executable(name: "CodexMonitor", targets: ["CodexMonitorApp"]),
+        .executable(name: "CodexMonitorAudit", targets: ["CodexMonitorAudit"])
     ],
     targets: [
         .target(name: "CodexMonitorCore"),
@@ -15,6 +16,7 @@ let package = Package(
             dependencies: ["CodexMonitorCore"],
             linkerSettings: [.linkedFramework("ServiceManagement")]
         ),
+        .executableTarget(name: "CodexMonitorAudit", dependencies: ["CodexMonitorCore"]),
         .testTarget(name: "CodexMonitorCoreTests", dependencies: ["CodexMonitorCore"])
     ]
 )

@@ -4,11 +4,16 @@ import SwiftUI
 
 struct DashboardView: View {
     @EnvironmentObject private var model: MonitorViewModel
+    @State private var analysis = ScopeAnalysis()
     @State private var sidebarMode = SidebarMode.project
     @State private var analysisMode = AnalysisMode.trend
     @State private var selectedProjectID: String?
     @State private var selectedConversationID: String?
     @State private var selectedSessionID: String?
+
+    init(initialAnalysis: ScopeAnalysis = ScopeAnalysis()) {
+        _analysis = State(initialValue: initialAnalysis)
+    }
 
     private enum SidebarMode: String, CaseIterable, Identifiable {
         case project, conversation
@@ -70,21 +75,13 @@ struct DashboardView: View {
         return model.visibleSessions
     }
 
-    private var visibleDaily: [DailyUsage] {
-        Array(UsageIndexer.aggregateDaily(scopeSessions, days: 30).suffix(model.chartRange.rawValue))
+    private var analysisKey: String {
+        "\(model.revision):\(model.chartRange.rawValue):" + scopeSessions.map(\.id).sorted().joined(separator: ":")
     }
-
-    private var windowSummary: UsageWindowSummary {
-        UsageAggregation.windowSummary(from: scopeSessions, days: model.chartRange.rawValue)
-    }
-
-    private var modelBreakdown: [UsageBreakdownSlice] {
-        UsageAggregation.breakdown(from: scopeSessions, by: .model, days: model.chartRange.rawValue)
-    }
-
-    private var effortBreakdown: [UsageBreakdownSlice] {
-        UsageAggregation.breakdown(from: scopeSessions, by: .reasoningEffort, days: model.chartRange.rawValue)
-    }
+    private var visibleDaily: [DailyUsage] { analysis.daily }
+    private var windowSummary: UsageWindowSummary { analysis.window }
+    private var modelBreakdown: [UsageBreakdownSlice] { analysis.models }
+    private var effortBreakdown: [UsageBreakdownSlice] { analysis.efforts }
 
     var body: some View {
         NavigationSplitView {
@@ -138,6 +135,8 @@ struct DashboardView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         dashboardHeader
+                        SourceIntegrityNote(issues: model.snapshot.indexingIssues)
+                        DataQualityNote(sessions: scopeSessions)
                         analysisContent
                         if analysisMode != .planning {
                             summaryStrip
@@ -152,6 +151,10 @@ struct DashboardView: View {
         .task {
             model.start()
             if selectedProjectID == nil { selectedProjectID = model.currentProject?.id }
+        }
+        .task(id: analysisKey) {
+            analysis = await model.analysisCache.analysis(sessions: scopeSessions, revision: model.revision,
+                                                         days: model.chartRange.rawValue, now: model.clockDate)
         }
         .onChange(of: model.projects.map(\.id)) { _, projectIDs in
             if selectedProjectID == nil, !projectIDs.isEmpty {
@@ -230,13 +233,13 @@ struct DashboardView: View {
         switch analysisMode {
         case .trend:
             VStack(alignment: .leading, spacing: 10) {
-                SectionLabel("每日 \(model.chartMetric.label) Token", classification: "悬停查看精确值")
+                SectionLabel("每日 \(model.chartMetric.label) Token", classification: "可归属记录 · 悬停查看数值")
                 DateUsageChart(data: visibleDaily, metric: model.chartMetric)
             }
         case .model:
             breakdownSection(
                 title: "模型用量",
-                classification: "SOL / TERRA / LUNA",
+                classification: "ASTRA / SOL / TERRA / LUNA",
                 data: modelBreakdown,
                 dimension: .model,
                 emptyTitle: "暂无模型数据"
@@ -291,7 +294,8 @@ struct DashboardView: View {
             Divider().frame(height: 38)
             SummaryMetric(label: "输入", value: UsageFormatters.compactTokens(usage.input))
             Divider().frame(height: 38)
-            SummaryMetric(label: "缓存", value: UsageFormatters.compactTokens(usage.cached))
+            SummaryMetric(label: "命中率", value: UsageFormatters.cacheRate(usage))
+                .help(UsageFormatters.cacheExplanation(usage))
             Divider().frame(height: 38)
             SummaryMetric(label: "输出", value: UsageFormatters.compactTokens(usage.output))
             Divider().frame(height: 38)
@@ -560,13 +564,8 @@ private struct ProjectConversationList: View {
     let showCost: Bool
     let selectConversation: (String) -> Void
 
-    private var rows: [(conversation: ConversationSummary, summary: UsageWindowSummary)] {
-        project.conversations.compactMap { conversation in
-            let summary = UsageAggregation.windowSummary(from: conversation.sessions, days: days)
-            return summary.usage.total > 0 ? (conversation, summary) : nil
-        }
-        .sorted { $0.summary.usage.total > $1.summary.usage.total }
-    }
+    @State private var rows: [(conversation: ConversationSummary, summary: UsageWindowSummary)] = []
+    @EnvironmentObject private var model: MonitorViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -602,6 +601,15 @@ private struct ProjectConversationList: View {
                 }
                 .background(.quaternary.opacity(0.22), in: RoundedRectangle(cornerRadius: 12))
             }
+        }
+        .task(id: "\(project.id):\(days):\(model.revision)") {
+            let sessions = project.conversations
+            rows = await Task.detached(priority: .utility) {
+                sessions.compactMap { conversation -> (ConversationSummary, UsageWindowSummary)? in
+                    let summary = UsageAggregation.windowSummary(from: conversation.sessions, days: days)
+                    return summary.usage.total > 0 ? (conversation, summary) : nil
+                }.sorted { $0.1.usage.total > $1.1.usage.total }
+            }.value
         }
     }
 }
@@ -650,6 +658,7 @@ private struct ProjectOverviewView: View {
                 TokenMetric(label: "项目总计", value: project.usage.total)
                 TokenMetric(label: "输入", value: project.usage.input)
                 TokenMetric(label: "缓存", value: project.usage.cached)
+                CacheMetricView(usage: project.usage)
                 TokenMetric(label: "输出", value: project.usage.output)
                 TokenMetric(label: "推理", value: project.usage.reasoning)
                 SummaryTextMetric(label: "对话", value: "\(project.conversations.count)")
@@ -685,6 +694,7 @@ private struct ConversationDetailView: View {
                 TokenMetric(label: "对话总计", value: conversation.usage.total)
                 TokenMetric(label: "输入", value: conversation.usage.input)
                 TokenMetric(label: "缓存", value: conversation.usage.cached)
+                CacheMetricView(usage: conversation.usage)
                 TokenMetric(label: "输出", value: conversation.usage.output)
                 TokenMetric(label: "推理", value: conversation.usage.reasoning)
                 SummaryTextMetric(label: "子任务", value: "\(conversation.subtaskCount)")
@@ -705,13 +715,15 @@ private struct SessionDetailView: View {
         let estimate = PricingCatalog.estimate(session: session)
         VStack(alignment: .leading, spacing: 15) {
             HStack {
-                SectionLabel("任务详情", classification: session.isFullyIndexed ? "完整历史" : "快速索引")
+                SectionLabel("任务详情", classification: session.qualityLabel)
                 if session.isRunning { Text("运行中").font(.caption.weight(.semibold)).foregroundStyle(MonitorTheme.healthy) }
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 12)], spacing: 12) {
                 TokenMetric(label: "总计", value: session.total.total)
                 TokenMetric(label: "输入", value: session.total.input)
                 TokenMetric(label: "缓存", value: session.total.cached)
+                CacheMetricView(label: "累计命中率", usage: session.total)
+                CacheMetricView(label: "最近请求命中率", usage: session.lastRequest)
                 TokenMetric(label: "缓存写入", value: session.total.cacheWrite)
                 TokenMetric(label: "输出", value: session.total.output)
                 TokenMetric(label: "推理", value: session.total.reasoning)
@@ -724,7 +736,8 @@ private struct SessionDetailView: View {
                 detailRow("推理强度", session.reasoningEffortLabel)
                 detailRow("服务层级", session.serviceTier ?? "不可用")
                 detailRow("开始时间", session.startedAt.formatted(date: .abbreviated, time: .shortened))
-                detailRow("更新时间", session.updatedAt.formatted(date: .abbreviated, time: .shortened))
+                detailRow("用量更新时间", session.lastUsageAt?.formatted(date: .abbreviated, time: .shortened) ?? "不可用")
+                detailRow("数据状态", session.qualityLabel)
                 detailRow("任务类型", session.isSubtask ? "子任务" : "主任务")
                 detailRow("上下文压缩", "\(session.compactionCount) 次")
                 if let fraction = session.contextFraction {
@@ -790,7 +803,7 @@ private struct CostBreakdownView: View {
                 Text("另有 \(UsageFormatters.compactTokens(estimate.unpricedTokens)) Token 未计价：\(estimate.unpricedModels.sorted().joined(separator: "、"))")
                     .font(.caption).foregroundStyle(MonitorTheme.warning)
             } else if estimate.isApproximate {
-                Text("快速索引使用当前模型和短上下文费率估算；完整重建后可按每次请求精确归类。")
+                Text("部分记录缺少服务档位、上下文档位或缓存写入字段，使用已知条件估算。费用为 API 等值，不能换算订阅额度。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

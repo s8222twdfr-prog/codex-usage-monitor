@@ -174,12 +174,12 @@ public enum UsageAggregation {
         var names: [String: String] = [:]
 
         for session in sessions {
-            for point in session.usagePoints where point.timestamp >= start {
+            for point in session.usagePoints where point.timestamp >= start && point.timestamp <= now && point.attribution == nil {
                 usageByProject[session.projectID, default: .zero] += point.delta
                 costByProject[session.projectID, default: .zero] += PricingCatalog.estimate(
                     point.delta,
-                    model: point.model ?? session.model,
-                    serviceTier: point.serviceTier ?? session.serviceTier,
+                    model: point.model,
+                    serviceTier: point.serviceTier,
                     isLongContext: point.isLongContext
                 )
                 sessionsByProject[session.projectID, default: []].insert(session.id)
@@ -210,12 +210,12 @@ public enum UsageAggregation {
         var cost = CostEstimate.zero
         var sessionIDs: Set<String> = []
         for session in sessions {
-            for point in session.usagePoints where point.timestamp >= start {
+            for point in session.usagePoints where point.timestamp >= start && point.timestamp <= now && point.attribution == nil {
                 usage += point.delta
                 cost += PricingCatalog.estimate(
                     point.delta,
-                    model: point.model ?? session.model,
-                    serviceTier: point.serviceTier ?? session.serviceTier,
+                    model: point.model,
+                    serviceTier: point.serviceTier,
                     isLongContext: point.isLongContext
                 )
                 sessionIDs.insert(session.id)
@@ -237,19 +237,19 @@ public enum UsageAggregation {
         var sessionsByKey: [String: Set<String>] = [:]
 
         for session in sessions {
-            for point in session.usagePoints where point.timestamp >= start {
+            for point in session.usagePoints where point.timestamp >= start && point.timestamp <= now && point.attribution == nil {
                 let key: String
                 switch dimension {
                 case .model:
-                    key = (point.model ?? session.model ?? "模型不可用").lowercased()
+                    key = (point.model ?? "模型不可用").lowercased()
                 case .reasoningEffort:
-                    key = (point.reasoningEffort ?? session.reasoningEffort ?? "强度不可用").lowercased()
+                    key = (point.reasoningEffort ?? "强度不可用").lowercased()
                 }
                 usageByKey[key, default: .zero] += point.delta
                 costByKey[key, default: .zero] += PricingCatalog.estimate(
                     point.delta,
-                    model: point.model ?? session.model,
-                    serviceTier: point.serviceTier ?? session.serviceTier,
+                    model: point.model,
+                    serviceTier: point.serviceTier,
                     isLongContext: point.isLongContext
                 )
                 sessionsByKey[key, default: []].insert(session.id)
@@ -277,6 +277,7 @@ public enum UsageAggregation {
         switch dimension {
         case .model:
             switch key {
+            case "gpt-6-astra": return "ASTRA"
             case "gpt-5.6-sol": return "SOL"
             case "gpt-5.6-terra": return "TERRA"
             case "gpt-5.6-luna": return "LUNA"

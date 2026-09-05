@@ -1,0 +1,20 @@
+{
+  "source_count": 712,
+  "session_count": 712,
+  "total": 7599069955,
+  "incomplete_sessions": 0,
+  "difference_count": 0,
+  "invariant_failure_count": 0,
+  "confirmed_reset_count": 17,
+  "unconfirmed_regression_count": 0,
+  "correction_count": 0,
+  "invalid_counter_count": 0,
+  "source_bytes": 7862039990,
+  "source_hash_mismatch_count": 0,
+  "scan_seconds": 49.18114697933197,
+  "raw_points": 60276,
+  "projected_points": 1086,
+  "source_issue_count": 0,
+  "malformed_line_count": 0,
+  "note": "Aggregate values only. Session identifiers, source names, and machine paths remain local."
+}

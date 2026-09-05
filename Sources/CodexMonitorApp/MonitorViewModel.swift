@@ -8,13 +8,14 @@ import UserNotifications
 @MainActor
 final class MonitorViewModel: ObservableObject {
     enum MenuDisplayMode: String, CaseIterable, Identifiable {
-        case weekly, pace, session, today, projectCost, iconOnly
+        case weekly, pace, session, cacheHitRate, today, projectCost, iconOnly
         var id: String { rawValue }
         var label: String {
             switch self {
             case .weekly: "每周剩余额度"
             case .pace: "每周用量节奏"
             case .session: "当前对话 Token"
+            case .cacheHitRate: "当前任务缓存命中率"
             case .today: "今日 Token"
             case .projectCost: "当前项目成本"
             case .iconOnly: "仅显示图标"
@@ -39,6 +40,11 @@ final class MonitorViewModel: ObservableObject {
     @Published private(set) var isRefreshing = false
     @Published private(set) var currentSessionID: String?
     @Published private(set) var isCurrentSessionPinned = false
+    @Published private(set) var revision = 0
+    @Published private(set) var clockDate = Date()
+    @Published private(set) var lastCheckedAt: Date?
+    @Published private(set) var globalAnalysis: [Int: ScopeAnalysis] = [:]
+    let analysisCache = AnalysisCache()
     @Published var errorMessage: String?
     @Published var menuDisplay: MenuDisplayMode {
         didSet { UserDefaults.standard.set(menuDisplay.rawValue, forKey: "menuDisplay") }
@@ -76,10 +82,29 @@ final class MonitorViewModel: ObservableObject {
     private var refreshIndicatorTask: Task<Void, Never>?
     private var refreshInFlight = false
     private var hasStarted = false
+    private var pendingRefresh = false
+    private var changedURLs: Set<URL> = []
+    private var calendarTask: Task<Void, Never>?
+    private var backfillTask: Task<Void, Never>?
+    private var derivationTask: Task<Void, Never>?
+    private var lifecycleObservers: Set<AnyCancellable> = []
+    private var generation = 0
+    private var didRenderAudit = false
+    private var analyticsInput: [String: SessionRecord] = [:]
+    private var analyticsDay: Date?
+    private var analyticsZone: TimeZone?
     private var watchedPaths: Set<String> = []
 
     init() {
         let defaults = UserDefaults.standard
+        if Bundle.main.bundleIdentifier == "local.codexmonitor.candidate",
+           !defaults.bool(forKey: "migratedPreferencesV7"),
+           let old = defaults.persistentDomain(forName: "local.codexmonitor.app") {
+            for key in ["menuDisplay", "chartDimension", "chartMetric", "chartRange", "includeAutomatedTasks", "showCost", "showUsagePlan", "codexDataDirectory", "showDockIcon", "hasCompletedOnboarding"] where defaults.object(forKey: key) == nil {
+                if let value = old[key] { defaults.set(value, forKey: key) }
+            }
+            defaults.set(true, forKey: "migratedPreferencesV7")
+        }
         menuDisplay = MenuDisplayMode(rawValue: defaults.string(forKey: "menuDisplay") ?? "weekly") ?? .weekly
         chartDimension = ChartDimension(rawValue: defaults.string(forKey: "chartDimension") ?? "date") ?? .date
         chartMetric = UsageMetric(rawValue: defaults.string(forKey: "chartMetric") ?? "total") ?? .total
@@ -104,7 +129,7 @@ final class MonitorViewModel: ObservableObject {
     var menuTitle: String {
         switch menuDisplay {
         case .weekly:
-            if let quota = snapshot.quotaByKind[.weekly] { return "周 \(UsageFormatters.percent(quota.remainingPercent))" }
+            if let quota = currentQuota { return "周 \(UsageFormatters.percent(quota.remainingPercent))" }
             return "周 --"
         case .pace:
             guard let plan = quotaPlan else { return "节奏 --" }
@@ -114,8 +139,10 @@ final class MonitorViewModel: ObservableObject {
         case .session:
             if let session = currentSession { return UsageFormatters.compactTokens(session.total.total) }
             return "Token --"
+        case .cacheHitRate:
+            return "缓存 \(UsageFormatters.cacheRate(currentSession?.total))"
         case .today:
-            return "今日 \(UsageFormatters.compactTokens(snapshot.today?.usage.total ?? 0))"
+            return "今日 \(UsageFormatters.compactTokens(globalAnalysis[30]?.daily.last?.usage.total ?? 0))"
         case .projectCost:
             guard let project = currentProject else { return "项目 --" }
             return UsageFormatters.cost(project.cost)
@@ -152,15 +179,29 @@ final class MonitorViewModel: ObservableObject {
         return projects.first { $0.id == projectID }
     }
 
+    var currentQuota: QuotaWindow? {
+        guard let quota = snapshot.quotaByKind[.weekly], quota.isCurrent(at: clockDate) else { return nil }
+        return quota
+    }
+
     var quotaPlan: QuotaUsagePlan? {
         QuotaPlanner.makePlan(
-            quota: snapshot.quotaByKind[.weekly],
-            history: snapshot.quotaHistory
+            quota: currentQuota,
+            history: snapshot.quotaHistory, now: clockDate
         )
     }
 
     func start() {
         guard !hasStarted else { return }
+        if Bundle.main.bundleIdentifier?.hasPrefix("local.codexmonitor.benchmark.") == true {
+            let env = ProcessInfo.processInfo.environment
+            guard env["CODEX_MONITOR_QA"] == "1",
+                  env["CODEX_MONITOR_DATA_DIR"]?.hasPrefix("/private/tmp/") == true,
+                  env["CODEX_MONITOR_STORE_PATH"]?.hasPrefix("/private/tmp/") == true else {
+                errorMessage = "验证副本缺少隔离参数，请通过验证脚本运行。"
+                return
+            }
+        }
         hasStarted = true
         if fallbackPollTask == nil {
             fallbackPollTask = Task { [weak self] in
@@ -171,12 +212,39 @@ final class MonitorViewModel: ObservableObject {
                 }
             }
         }
+        calendarTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled, let self else { return }
+                self.clockDate = Date()
+                if let result = await self.indexer.refreshCalendar(now: self.clockDate) { self.accept(result.snapshot) }
+                self.updateCurrentSessionSelection()
+            }
+        }
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: RunLoop.main).sink { [weak self] _ in
+                self?.clockDate = Date(); self?.scheduleRefresh()
+            }.store(in: &lifecycleObservers)
+        NotificationCenter.default.publisher(for: NSNotification.Name.NSSystemTimeZoneDidChange)
+            .receive(on: RunLoop.main).sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.clockDate = Date()
+                    let requestGeneration = self.generation
+                    if let result = await self.indexer.refreshCalendar(now: self.clockDate), requestGeneration == self.generation {
+                        self.accept(result.snapshot)
+                    }
+                }
+            }.store(in: &lifecycleObservers)
         Task { await refresh() }
     }
 
     func refresh(showProgress: Bool = true) async {
-        guard !refreshInFlight else { return }
+        guard !refreshInFlight else { pendingRefresh = true; return }
         refreshInFlight = true
+        let requestGeneration = generation
+        let changed = changedURLs
+        changedURLs = []
         if showProgress {
             refreshIndicatorTask?.cancel()
             refreshIndicatorTask = Task { [weak self] in
@@ -187,29 +255,47 @@ final class MonitorViewModel: ObservableObject {
         }
         errorMessage = nil
         do {
-            let result = try await indexer.refreshIfNeeded()
+            if snapshot.sessions.isEmpty {
+                let cached = try await indexer.loadSnapshot()
+                if !cached.sessions.isEmpty, requestGeneration == generation { accept(cached) }
+            }
+            let result = try await indexer.refreshIfNeeded(changedURLs: changed.isEmpty ? nil : changed)
+            guard requestGeneration == generation else { finishRefresh(); return }
+            lastCheckedAt = Date()
+            clockDate = Date()
             if result.didChange || snapshot.sessions.isEmpty {
-                snapshot = result.snapshot
-                rebuildDerivedData()
+                accept(result.snapshot)
                 NotificationManager.shared.evaluate(snapshot: result.snapshot)
             } else {
                 updateCurrentSessionSelection()
             }
             configureWatcher()
+            startBackfill()
         } catch {
             errorMessage = error.localizedDescription
         }
         refreshIndicatorTask?.cancel()
         refreshIndicatorTask = nil
-        refreshInFlight = false
-        isRefreshing = false
+        finishRefresh()
     }
 
-    func scheduleRefresh() {
-        refreshTask?.cancel()
+    private func finishRefresh() {
+        refreshInFlight = false
+        isRefreshing = false
+        if pendingRefresh || !changedURLs.isEmpty {
+            pendingRefresh = false
+            Task { await refresh(showProgress: false) }
+        }
+    }
+
+    func scheduleRefresh(_ url: URL? = nil) {
+        if let url { changedURLs.insert(url) }
+        if refreshInFlight { pendingRefresh = true }
+        guard refreshTask == nil else { return }
         refreshTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(900))
             guard !Task.isCancelled else { return }
+            self?.refreshTask = nil
             await self?.refresh(showProgress: false)
         }
     }
@@ -218,21 +304,20 @@ final class MonitorViewModel: ObservableObject {
         guard !refreshInFlight else { return }
         refreshInFlight = true
         isRefreshing = true
+        backfillTask?.cancel(); backfillTask = nil
         do {
-            snapshot = try await indexer.rebuildFully()
-            rebuildDerivedData()
+            accept(try await indexer.rebuildFully())
             configureWatcher()
         } catch {
             errorMessage = error.localizedDescription
         }
-        refreshInFlight = false
-        isRefreshing = false
+        finishRefresh()
     }
 
     func clearHistory() async {
         do {
-            snapshot = try await indexer.clearMonitorHistory()
-            rebuildDerivedData()
+            backfillTask?.cancel(); backfillTask = nil
+            accept(try await indexer.clearMonitorHistory())
         }
         catch { errorMessage = error.localizedDescription }
     }
@@ -246,6 +331,10 @@ final class MonitorViewModel: ObservableObject {
         panel.prompt = "使用此文件夹"
         panel.message = "请选择 Codex 数据文件夹（通常为 ~/.codex）。"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        generation += 1
+        backfillTask?.cancel(); backfillTask = nil
+        calendarTask?.cancel(); calendarTask = nil
+        lifecycleObservers.removeAll()
         dataDirectory = url
         UserDefaults.standard.set(url.path, forKey: "codexDataDirectory")
         indexer = UsageIndexer(dataDirectory: url)
@@ -287,13 +376,16 @@ final class MonitorViewModel: ObservableObject {
     }
 
     private func configureWatcher() {
+        let source = indexer
+        let requestGeneration = generation
         Task {
-            let urls = await indexer.watchedURLs
+            let urls = await source.watchedURLs
+            guard requestGeneration == generation else { return }
             let paths = Set(urls.map(\.path))
             guard paths != watchedPaths else { return }
             watchedPaths = paths
-            watcher.watch(urls) { [weak self] in
-                Task { @MainActor in self?.scheduleRefresh() }
+            watcher.watch(urls) { [weak self] url in
+                Task { @MainActor in self?.scheduleRefresh(url) }
             }
         }
     }
@@ -314,9 +406,71 @@ final class MonitorViewModel: ObservableObject {
         currentSessionID = candidates.first(where: \.isRunning)?.id ?? candidates.first?.id
     }
 
+    private func accept(_ next: MonitorSnapshot) {
+        snapshot = next
+        QAMetrics.record(next)
+        revision += 1
+        rebuildDerivedData()
+    }
+
     private func rebuildDerivedData() {
-        projects = UsageAggregation.projects(from: visibleSessions)
-        updateCurrentSessionSelection()
+        derivationTask?.cancel()
+        let sessions = visibleSessions
+        let now = clockDate
+        let capturedRevision = revision
+        let day = Calendar.current.startOfDay(for: now)
+        let zone = Calendar.current.timeZone
+        let needsAnalytics = analyticsDay != day || analyticsZone != zone || sessions.count != analyticsInput.count || sessions.contains {
+            guard let old = analyticsInput[$0.id] else { return true }
+            return old.usagePoints != $0.usagePoints || old.pricingSummary != $0.pricingSummary || old.distributionIsComplete != $0.distributionIsComplete
+        }
+        derivationTask = Task {
+            let result = await Task.detached(priority: .utility) {
+                let projects = UsageAggregation.projects(from: sessions)
+                let analyses = needsAnalytics ? Dictionary(uniqueKeysWithValues: [7, 14, 30].map {
+                    ($0, ScopeAnalysis(sessions: sessions, days: $0, now: now))
+                }) : nil
+                return (projects, analyses)
+            }.value
+            guard !Task.isCancelled, capturedRevision == revision else { return }
+            projects = result.0
+            if let analyses = result.1 { globalAnalysis = analyses }
+            analyticsInput = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
+            analyticsDay = day; analyticsZone = zone
+            updateCurrentSessionSelection()
+            if !didRenderAudit, !snapshot.isIndexing,
+               let output = ProcessInfo.processInfo.environment["CODEX_MONITOR_UI_AUDIT"] {
+                didRenderAudit = true
+                do {
+                    let analysis = await analysisCache.analysis(sessions: currentProject?.sessions ?? visibleSessions,
+                                                               revision: revision, days: chartRange.rawValue, now: clockDate)
+                    try await NativeUIAudit.render(model: self, directory: URL(fileURLWithPath: output), analysis: analysis)
+                }
+                catch { errorMessage = "界面验证输出失败：" + error.localizedDescription }
+            }
+        }
+    }
+
+    private func startBackfill() {
+        guard backfillTask == nil, snapshot.isIndexing else { return }
+        let source = indexer
+        let requestGeneration = generation
+        backfillTask = Task { [weak self] in
+            var lastPublished = Date.distantPast
+            do {
+                while !Task.isCancelled, let result = try await source.backfillNext() {
+                    guard let self, requestGeneration == self.generation else { return }
+                    if result.didChange && (Date().timeIntervalSince(lastPublished) > 0.5 || !result.snapshot.isIndexing) {
+                        self.accept(result.snapshot); lastPublished = Date()
+                    }
+                    try await Task.sleep(for: .milliseconds(30))
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.accept(await source.currentSnapshot())
+                self.configureWatcher()
+            } catch is CancellationError {} catch { self?.errorMessage = error.localizedDescription }
+            self?.backfillTask = nil
+        }
     }
 }
 
@@ -332,7 +486,7 @@ final class NotificationManager: @unchecked Sendable {
         let defaults = UserDefaults.standard
         if defaults.bool(forKey: "notifyQuota") {
             for kind in [QuotaKind.weekly] {
-                guard let quota = snapshot.quotaByKind[kind], quota.remainingPercent < 20 else { continue }
+                guard let quota = snapshot.quotaByKind[kind], quota.isCurrent(), quota.remainingPercent < 20 else { continue }
                 let resetKey = quota.resetsAt.map { String(Int($0.timeIntervalSince1970)) } ?? "unknown"
                 let key = "notified.\(kind.rawValue).\(resetKey).20"
                 guard !defaults.bool(forKey: key) else { continue }

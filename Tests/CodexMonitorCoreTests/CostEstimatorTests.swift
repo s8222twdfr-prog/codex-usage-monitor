@@ -12,9 +12,9 @@ import Testing
         total: 1_100_000
     )
     let cost = PricingCatalog.estimate(usage, model: "gpt-5.6-sol", serviceTier: "default", isLongContext: false)
-    // 300K uncached × $5 + 600K cached × $0.50 + 100K writes × $6.25 + 100K output × $30.
-    #expect(abs(cost.knownUSD - 5.425) < 0.000_001)
-    #expect(abs(cost.outputUSD - 3) < 0.000_001)
+    // 300K uncached × $4 + 600K cached × $0.40 + 100K writes × $5 + 100K output × $20.
+    #expect(abs(cost.knownUSD - 3.94) < 0.000_001)
+    #expect(abs(cost.outputUSD - 2) < 0.000_001)
     #expect(!cost.isPartial)
 }
 

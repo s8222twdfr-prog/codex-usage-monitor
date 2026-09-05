@@ -14,6 +14,7 @@ struct CodexMonitorApp: App {
                 title: model.menuTitle,
                 iconOnly: model.menuDisplay == .iconOnly
             )
+            .task { model.start() }
         }
         .menuBarExtraStyle(.window)
 

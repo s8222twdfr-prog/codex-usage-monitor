@@ -15,6 +15,19 @@ public enum UsageFormatters {
         value.formatted(.number.precision(.fractionLength(1))) + "%"
     }
 
+    public static func cacheRate(_ usage: TokenUsage?) -> String {
+        if let usage, usage.input == 0, usage.cached == 0,
+           (usage.missingFields ?? []).isDisjoint(with: ["input", "cached", "accounting"]) { return "—" }
+        guard let ratio = usage?.cacheRatio else { return "不可用" }
+        return percent(ratio * 100)
+    }
+
+    public static func cacheExplanation(_ usage: TokenUsage?) -> String {
+        guard let usage else { return "尚无请求用量记录" }
+        guard usage.cacheRatio != nil else { return "输入为零、缓存字段缺失或计数异常时不计算命中率" }
+        return "缓存读取 \(exactTokens(usage.cached)) ÷ 输入 \(exactTokens(usage.input))；按 Token 加权，缓存写入不计入分子"
+    }
+
     public static func signedPercent(_ value: Double) -> String {
         value.formatted(.number.sign(strategy: .always()).precision(.fractionLength(1))) + "%"
     }
@@ -26,14 +39,14 @@ public enum UsageFormatters {
 
     public static func cost(_ estimate: CostEstimate) -> String {
         guard estimate.hasKnownCost else { return estimate.isPartial ? "未计价" : "$0.00" }
-        let prefix = estimate.isPartial ? "≥ " : (estimate.isApproximate ? "≈ " : "")
+        let prefix = estimate.isPartial ? "部分 " : (estimate.isApproximate ? "≈ " : "")
         return prefix + usd(estimate.knownUSD)
     }
 
     public static func countdown(to date: Date?, now: Date = Date()) -> String {
         guard let date else { return "重置时间不可用" }
         let seconds = max(0, Int(date.timeIntervalSince(now)))
-        if seconds == 0 { return "即将重置" }
+        if seconds == 0 { return "等待新周期数据" }
         let days = seconds / 86_400
         let hours = (seconds % 86_400) / 3_600
         let minutes = (seconds % 3_600) / 60

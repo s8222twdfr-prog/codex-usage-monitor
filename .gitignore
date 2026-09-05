@@ -3,6 +3,11 @@
 dist/
 .DS_Store
 
+# Machine-local audit evidence can contain real session IDs and filesystem paths.
+# Publish reviewed aggregate results under validation_results/ instead.
+/review_evidence/
+/implementation_evidence/
+
 # Local Codex data and monitor indexes
 .codex/
 sessions/

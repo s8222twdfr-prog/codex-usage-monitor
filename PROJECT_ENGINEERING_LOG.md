@@ -110,3 +110,32 @@
 - Added a defensive indexer guard and planner identity matching so a future parser regression cannot silently contaminate the global quota path.
 - Upgraded the local index to schema v6, forcing one clean rebuild of previously mixed quota history.
 - Added parser and interleaved-indexer regression coverage. Twenty-six tests pass, and a fresh scan of 5.2GB of real rollouts completed in 18.9 seconds with a 20% global quota and only `codex` IDs in history.
+
+## 2026-09-05 — Remediation plan and review evidence
+
+- Added [REMEDIATION_PLAN_2026-09-05.md](REMEDIATION_PLAN_2026-09-05.md) with executable tasks R0–R8, dependencies, metric definitions, validation gates, candidate packaging, and rollback requirements. Implementation has not started.
+- Archived the existing review evidence under [review_evidence/2026-09-05](review_evidence/2026-09-05/README.md), including the actual isolated probe, its results, the existing test run, selected runtime stack frames, and file checksums. This evidence predates remediation and is not a claim that the identified issues are fixed.
+- Confirmed missing Astra pricing and reproduced archive loss on full rebuild, false changes from rename history, model misattribution after the bootstrap prefix, and whole-cumulative recounting after a component correction. The component-correction case was synthetic; the 30-file live sample did not show that case, and two observed whole-counter drops still need semantic validation.
+- The existing suite reported 26 passing entries; 25 regular tests executed, while the optional real-data test returned without running because its enabling variables were absent. No full live-data rebuild was performed.
+- Runtime observations were short samples, not a sustained baseline. The plan requires comparable measurements before reporting CPU or memory improvements.
+- This turn changed only planning and evidence files. Application source, the current index, the running App, and Git staging/commit state were not changed by the remediation work.
+
+## 2026-09-05 — Authorized remediation implementation and candidate delivery
+
+- Implemented the authorized R0–R8 scope in the worktree and packaged 1.5.0-rc2 (build 10) independently. The previous App remains available; no staging, commit, merge or push was performed.
+- Added weighted cache hit rate throughout the relevant scopes, Astra and refreshed Sol reference pricing, active/archive identity reconciliation, v7 migration, signed counter corrections, lifecycle-confirmed resets, event model attribution, background historical ingestion and compact UI projections.
+- Full frozen review exposed copied parent history in 339 forks. Parent turn membership now identifies inherited usage; child identity and owned totals are retained. All 712 frozen sources reconcile independently across six counters: total 7,599,069,955; zero differences or invariant failures. The final core scan took 49.181 seconds; all source hashes remained unchanged.
+- Final regular run executed 55 tests successfully and explicitly skipped one optional real-data test. That optional test was separately configured with the frozen copy and a temporary store and passed in 40.469 seconds. Earlier failed and superseded runs remain in the evidence directory.
+- Two valid paired 30-minute measurements used identical initial and final synthetic bytes. Warm-run replay CPU fell from 48.72 to 26.81 seconds (44.97%); median RSS fell from 181.61 to 153.23 MiB (15.62%, below the 20% target). Publication P95 was 1.046 seconds and does not prove onscreen latency. RSS and serialization figures retain their measurement limits.
+- Follow-up testing found Foundation alias differences between persisted paths and discovery, causing a redundant restart write. POSIX normalization fixed it; a 100-file restart regression and a separate 10-minute idle run validate the change. The full 30-minute comparison predates this final fix; build hashes are recorded separately.
+- Repeated native view rendering produced readable synthetic cards/charts in light and dark appearances. Native connector timeouts blocked interactive click/hover/resize/wake verification; system sidebar/tab rendering also remains unverified. These gates are not marked complete.
+- The native connector relaunched an already-ended benchmark without its environment. Owned orphan PID 70682 was stopped. Its generated default v7 index was renamed to index-v7.ui-test-isolated-20260905.json with identical before/after hash; original v6 retained. A benchmark-only startup guard now rejects missing isolation parameters and a dedicated probe confirmed no default v7 was created.
+- Added validation scripts, baseline instrumentation patch, per-run numeric traces, hashes, build/test logs, release and rollback instructions. See IMPLEMENTATION_RESULT_2026-09-05.md and implementation_evidence/2026-09-05/README.md. Full raw logs and indexes remain outside project evidence.
+- Remaining acceptance items: 20% memory reduction, real native interactions and wake behavior, and end-to-end onscreen refresh latency. No formal activation was performed.
+
+## 2026-09-05 — User-authorized GitHub publication preparation
+
+- Confirmed origin is the public s8222twdfr-prog/codex-usage-monitor repository and the current tracking branch is agent/quota-identity-fix. Fetched the remote and verified no divergence before preparing the commit.
+- Verified application source, tests, resources and validation scripts against the final delivery manifest; their hashes are unchanged, so the completed tests remain applicable.
+- Prepared public aggregate evidence and sanitized test logs in validation_results/2026-09-05. Added Git exclusions for machine-local review and implementation evidence containing real session identifiers or filesystem paths. Original local evidence and packaged Apps are retained.
+- This entry records publication preparation. Push completion and the resulting commit are verified against GitHub separately; the known acceptance gaps and lack of formal app activation are unchanged.

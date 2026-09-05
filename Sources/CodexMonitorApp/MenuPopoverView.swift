@@ -24,6 +24,7 @@ struct MenuPopoverView: View {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    SourceIntegrityNote(issues: model.snapshot.indexingIssues)
                     quotaSection
                     if model.showUsagePlan, let plan = model.quotaPlan {
                         usagePlanSection(plan)
@@ -72,7 +73,11 @@ struct MenuPopoverView: View {
     private var quotaSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel("每周额度", classification: "真实数据")
-            WeeklyQuotaView(quota: model.snapshot.quotaByKind[.weekly])
+            WeeklyQuotaView(quota: model.currentQuota)
+            if let recorded = model.snapshot.quotaByKind[.weekly] {
+                Text("额度记录：" + recorded.capturedAt.formatted(date: .abbreviated, time: .shortened) + (model.currentQuota == nil ? " · 等待新周期数据" : ""))
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -203,10 +208,15 @@ struct MenuPopoverView: View {
                     }
                     Spacer()
                     if estimate.isPartial {
-                        Text("含未计价模型").font(.caption2).foregroundStyle(MonitorTheme.warning)
+                        Text("含未计价用量").font(.caption2).foregroundStyle(MonitorTheme.warning)
                     }
                 }
             }
+            HStack(spacing: 8) {
+                CacheMetricView(label: "任务累计命中率", usage: session.total)
+                CacheMetricView(label: "最近请求命中率", usage: session.lastRequest)
+            }
+            Text("主任务累计 · " + session.qualityLabel).font(.caption2).foregroundStyle(.secondary)
             contextView(session)
         }
     }
@@ -229,7 +239,7 @@ struct MenuPopoverView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
-                Text("依据最近一次请求输入 · 更新于 \(session.updatedAt.formatted(date: .omitted, time: .shortened))")
+                Text("依据最近一次请求输入 · 更新于 \((session.lastUsageAt?.formatted(date: .omitted, time: .shortened) ?? "不可用"))")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -244,14 +254,14 @@ struct MenuPopoverView: View {
         VStack(alignment: .leading, spacing: 10) {
             Divider()
             HStack {
-                SectionLabel("用量详情", classification: "悬停查看精确值")
+                SectionLabel("用量详情", classification: "可归属记录 · 悬停查看数值")
                 Picker("统计维度", selection: $model.chartDimension) {
                     ForEach(MonitorViewModel.ChartDimension.allCases) { Text($0.label).tag($0) }
                 }
                 .labelsHidden()
                 .frame(width: 96)
             }
-            let today = UsageIndexer.aggregateDaily(model.visibleSessions, days: 1).last
+            let today = model.globalAnalysis[30]?.daily.last
             HStack(alignment: .firstTextBaseline) {
                 Text(UsageFormatters.compactTokens(today?.usage.total ?? 0))
                     .font(.system(size: 24, weight: .bold, design: .rounded))
@@ -272,11 +282,13 @@ struct MenuPopoverView: View {
                 .labelsHidden()
                 Spacer()
             }
+            CacheMetricView(label: "今日缓存命中率", usage: today?.usage)
+            DataQualityNote(sessions: model.visibleSessions)
             if model.chartDimension == .date {
-                let data = UsageIndexer.aggregateDaily(model.visibleSessions, days: 30)
+                let data = model.globalAnalysis[30]?.daily ?? []
                 DateUsageChart(data: Array(data.suffix(model.chartRange.rawValue)), metric: model.chartMetric, compact: true)
             } else {
-                let projects = UsageAggregation.projectUsage(from: model.visibleSessions, days: model.chartRange.rawValue)
+                let projects = model.globalAnalysis[model.chartRange.rawValue]?.projects ?? []
                 if projects.isEmpty {
                     Text("所选时间范围内暂无项目用量")
                         .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 76)

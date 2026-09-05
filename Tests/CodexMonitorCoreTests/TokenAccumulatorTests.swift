@@ -21,7 +21,7 @@ import Testing
     var accumulator = TokenAccumulator()
     _ = accumulator.ingest(cumulative: usage(1_000, cached: 700, output: 100))
     let reset = usage(100, cached: 50, output: 10)
-    #expect(accumulator.ingest(cumulative: reset) == reset)
+    #expect(accumulator.ingest(cumulative: reset, confirmedReset: true) == reset)
     #expect(accumulator.accumulated.total == 1_210)
 }
 

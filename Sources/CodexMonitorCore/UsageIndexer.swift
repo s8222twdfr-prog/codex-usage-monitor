@@ -1,719 +1,578 @@
 import Foundation
 import Darwin
+import CryptoKit
 
 public actor UsageIndexer {
     public enum IndexerError: Error, LocalizedError {
-        case dataDirectoryMissing
-
+        case dataDirectoryMissing, invalidSource(String), incompatibleStore
         public var errorDescription: String? {
             switch self {
             case .dataDirectoryMissing: "未找到 Codex 数据文件夹。"
+            case .invalidSource(let detail): "索引未切换：\(detail)"
+            case .incompatibleStore: "索引属于其他数据目录或版本；已保留原文件。"
             }
         }
     }
 
     private let dataDirectory: URL
-    private let sessionsDirectory: URL
     private let storeURL: URL
-    private let parser = CodexEventParser()
-    private var state: IndexState
+    private let legacyURL: URL?
+    private let identity: String
+    private var state = IndexState()
+    private var loaded = false
+    private var stateGeneration = 0
+    private var persisted = false
+    private var allowSaves = true
+    private var dirty = false
+    private var lastSaveAt = Date.distantPast
+    private var pendingSave: Task<Void, Never>?
     private var cachedSnapshot: MonitorSnapshot?
-    private var hasPersistedCurrentSchema: Bool
-    private var pendingSaveTask: Task<Void, Never>?
-    private var stateIsDirty = false
-    private var lastSaveAt: Date
+    private var snapshotDay: Date?
+    private var snapshotTimeZone: TimeZone?
+    private var directories: Set<URL> = []
+    private var unidentifiedSources: Set<URL> = []
+    private var titleStamp: SourceStamp?
+    private var latestTitles: [String: String] = [:]
+    private var issues: [String] = []
+    private var projections: [String: (total: TokenUsage, count: Int, record: SessionRecord)] = [:]
+    private var jobs: [String: Backfill] = [:]
+    private var sourcePaths: [String: URL] = [:]
+    private var turnCache: [String: (stamp: SourceStamp, offset: Int64, ids: Set<String>)] = [:]
+    private let chunkBudget: Int64 = 8 * 1_048_576
 
-    private static let minimumSaveInterval: TimeInterval = 300
-
-    public init(dataDirectory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex"), storeURL: URL? = nil) {
-        self.dataDirectory = dataDirectory
-        self.sessionsDirectory = dataDirectory.appendingPathComponent("sessions", isDirectory: true)
-        let defaultStore = ProcessInfo.processInfo.environment["CODEX_MONITOR_STORE_PATH"].map(URL.init(fileURLWithPath:)) ??
-            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("Codex Monitor", isDirectory: true)
-                .appendingPathComponent("index-v1.json")
-        let resolvedStore = storeURL ?? defaultStore
-        self.storeURL = resolvedStore
-        let loaded = Self.load(from: resolvedStore)
-        self.state = loaded.state
-        self.hasPersistedCurrentSchema = loaded.isCurrent
-        self.lastSaveAt = (try? FileManager.default.attributesOfItem(atPath: resolvedStore.path)[.modificationDate] as? Date) ?? .distantPast
+    private struct Backfill {
+        var file: URL
+        var stamp: SourceStamp
+        var offset: Int64 = 0
+        var reader: SessionIngestor
     }
 
-    public func refresh() throws -> MonitorSnapshot {
-        try refreshIfNeeded().snapshot
+    public init(dataDirectory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex"), storeURL: URL? = nil, legacyStoreURL: URL? = nil) {
+        self.dataDirectory = URL(fileURLWithPath: Self.normalizedPath(dataDirectory.path), isDirectory: true)
+        let root = self.dataDirectory.path
+        let number = (try? FileManager.default.attributesOfItem(atPath: root)[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        identity = "\(root)#\(number)"
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Codex Monitor", isDirectory: true)
+        let custom = storeURL ?? ProcessInfo.processInfo.environment["CODEX_MONITOR_STORE_PATH"].map(URL.init(fileURLWithPath:))
+        let standard = Self.normalizedPath(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path) == root
+        let suffix = SHA256.hash(data: Data(identity.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+        self.storeURL = custom ?? support.appendingPathComponent(standard ? "index-v7.json" : "index-v7-\(suffix).json")
+        legacyURL = legacyStoreURL ?? (custom == nil && standard ? support.appendingPathComponent("index-v1.json") : nil)
     }
 
-    public func refreshIfNeeded() throws -> IndexRefreshResult {
-        guard FileManager.default.fileExists(atPath: sessionsDirectory.path) else {
-            throw IndexerError.dataDirectoryMissing
+    private static func normalizedPath(_ path: String) -> String {
+        // Foundation may spell an existing directory and its children with different
+        // /private aliases. POSIX canonicalization keeps persisted and discovered paths equal.
+        if let pointer = path.withCString({ realpath($0, nil) }) {
+            defer { free(pointer) }
+            return String(cString: pointer)
         }
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let parent = url.deletingLastPathComponent().path
+        guard parent != url.path else { return url.path }
+        let normalizedParent = normalizedPath(parent)
+        return (normalizedParent == "/" ? "" : normalizedParent) + "/" + url.lastPathComponent
+    }
 
-        let needsInitialSnapshot = cachedSnapshot == nil
-        var didChange = false
-        for file in try sessionFiles() {
-            let path = file.path
-            let attributes = try FileManager.default.attributesOfItem(atPath: path)
-            let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-            let modifiedAt = attributes[.modificationDate] as? Date ?? .distantPast
-
-            if let offset = state.offsets[path] {
-                if size < offset {
-                    resetFile(path)
-                    try quickBootstrap(file, modifiedAt: modifiedAt, size: size)
-                    didChange = true
-                } else if size > offset {
-                    try readAppendedContent(file, from: offset, modifiedAt: modifiedAt)
-                    didChange = true
-                }
-            } else {
-                try quickBootstrap(file, modifiedAt: modifiedAt, size: size)
-                didChange = true
+    private func loadIfNeeded() throws {
+        guard !loaded else { return }
+        let fm = FileManager.default
+        let url = fm.fileExists(atPath: storeURL.path) ? storeURL : legacyURL
+        if let url, fm.fileExists(atPath: url.path) {
+            var candidate = try JSONDecoder().decode(IndexState.self, from: Data(contentsOf: url))
+            if let recorded = candidate.dataDirectoryIdentity {
+                let parts = recorded.split(separator: "#", omittingEmptySubsequences: false)
+                if parts.count == 2, UInt64(parts[1]) != nil {
+                    candidate.dataDirectoryIdentity = Self.normalizedPath(String(parts[0])) + "#" + parts[1]
+                } else { candidate.dataDirectoryIdentity = Self.normalizedPath(recorded) }
             }
-        }
-
-        didChange = applyConversationTitles() || didChange
-        didChange = resolveInheritedModels() || didChange
-        if didChange { normalizeQuotaHistory() }
-
-        if didChange {
-            cachedSnapshot = snapshot()
-            stateIsDirty = true
-            if hasPersistedCurrentSchema { scheduleSave() }
-            else { try saveImmediately() }
-        } else if cachedSnapshot == nil {
-            cachedSnapshot = snapshot()
-        }
-
-        return IndexRefreshResult(snapshot: cachedSnapshot ?? snapshot(), didChange: didChange || needsInitialSnapshot)
-    }
-
-    public func rebuildFully() throws -> MonitorSnapshot {
-        state = IndexState()
-        for file in try sessionFiles() {
-            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
-            let modifiedAt = attributes[.modificationDate] as? Date ?? .distantPast
-            try readAppendedContent(file, from: 0, modifiedAt: modifiedAt)
-            if let id = state.pathToSession[file.path] { state.sessions[id]?.isFullyIndexed = true }
-        }
-        applyConversationTitles()
-        resolveInheritedModels()
-        normalizeQuotaHistory()
-        cachedSnapshot = snapshot()
-        stateIsDirty = true
-        try saveImmediately()
-        return cachedSnapshot ?? snapshot()
-    }
-
-    public func clearMonitorHistory() throws -> MonitorSnapshot {
-        state = IndexState()
-        if FileManager.default.fileExists(atPath: storeURL.path) {
-            try FileManager.default.removeItem(at: storeURL)
-        }
-        cachedSnapshot = snapshot()
-        stateIsDirty = false
-        hasPersistedCurrentSchema = false
-        pendingSaveTask?.cancel()
-        pendingSaveTask = nil
-        return cachedSnapshot ?? snapshot()
-    }
-
-    public func currentSnapshot() -> MonitorSnapshot { snapshot() }
-
-    public var watchedURLs: [URL] {
-        let current = state.sessions.values.max { $0.updatedAt < $1.updatedAt }
-        var result = [sessionsDirectory]
-        if let current { result.append(URL(fileURLWithPath: current.filePath)) }
-        let today = sessionsDirectory
-            .appendingPathComponent(String(Calendar.current.component(.year, from: Date())))
-            .appendingPathComponent(String(format: "%02d", Calendar.current.component(.month, from: Date())))
-            .appendingPathComponent(String(format: "%02d", Calendar.current.component(.day, from: Date())))
-        if FileManager.default.fileExists(atPath: today.path) { result.append(today) }
-        return result
-    }
-
-    private func sessionFiles() throws -> [URL] {
-        guard let enumerator = FileManager.default.enumerator(
-            at: sessionsDirectory,
-            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
-
-        var files: [URL] = []
-        for case let file as URL in enumerator where file.pathExtension == "jsonl" {
-            files.append(file)
-        }
-        return files.sorted { $0.path < $1.path }
-    }
-
-    private func quickBootstrap(_ file: URL, modifiedAt: Date, size: Int64) throws {
-        guard size > 0 else {
-            state.offsets[file.path] = 0
-            return
-        }
-
-        let prefix = try readRange(file, offset: 0, length: min(size, 1_048_576))
-        var prefixLines = prefix.split(separator: 0x0A, omittingEmptySubsequences: true)
-        if prefix.last != 0x0A, !prefixLines.isEmpty { prefixLines.removeLast() }
-        for line in prefixLines {
-            let data = Data(line)
-            if isInteresting(data) { apply(line: data, file: file, fallbackDate: modifiedAt, bootstrap: true) }
-        }
-
-        if let tokenLine = try lastInterestingLine(in: file, size: size, maximumSearchBytes: 67_108_864, kind: .token) {
-            apply(line: tokenLine, file: file, fallbackDate: modifiedAt, bootstrap: true)
-        }
-        if let lifecycleLine = try lastInterestingLine(in: file, size: size, maximumSearchBytes: 8_388_608, kind: .lifecycle) {
-            apply(line: lifecycleLine, file: file, fallbackDate: modifiedAt, bootstrap: true)
-        }
-
-        let historicalMetadata = try scanHistoricalMetadata(in: file, size: size)
-        if let id = state.pathToSession[file.path], var session = state.sessions[id] {
-            session.compactionCount = historicalMetadata.compactionCount
-            session.lastCompactionAt = historicalMetadata.lastCompactionAt
-            state.sessions[id] = session
-        }
-
-        state.offsets[file.path] = try lastCompleteLineOffset(file, size: size)
-    }
-
-    private func readAppendedContent(_ file: URL, from offset: Int64, modifiedAt: Date) throws {
-        let result = try JSONLStreamReader.read(file: file, from: offset) { [self] line in
-            guard isInteresting(line) else { return }
-            apply(line: line, file: file, fallbackDate: modifiedAt, bootstrap: false)
-        }
-        state.offsets[file.path] = result.completeOffset
-    }
-
-    private func isInteresting(_ line: Data) -> Bool {
-        line.range(of: Data("\"token_count\"".utf8)) != nil ||
-        line.range(of: Data("\"session_meta\"".utf8)) != nil ||
-        line.range(of: Data("\"turn_context\"".utf8)) != nil ||
-        line.range(of: Data("\"task_started\"".utf8)) != nil ||
-        line.range(of: Data("\"task_complete\"".utf8)) != nil ||
-        line.range(of: Data("\"thread_settings_applied\"".utf8)) != nil ||
-        line.range(of: Data("compaction".utf8)) != nil ||
-        line.range(of: Data("context_compacted".utf8)) != nil
-    }
-
-    private func apply(line: Data, file: URL, fallbackDate: Date, bootstrap: Bool) {
-        guard let event = parser.parse(line: line) else {
-            state.malformedLineCount += 1
-            return
-        }
-
-        let path = file.path
-        switch event {
-        case let .sessionMeta(id, cwd, source, timestamp):
-            state.pathToSession[path] = id
-            let project = projectIdentity(from: cwd)
-            if state.sessions[id] == nil {
-                state.sessions[id] = SessionRecord(
-                    id: id,
-                    filePath: path,
-                    projectID: project.id,
-                    project: project.name,
-                    sourceKind: source.kind,
-                    parentSessionID: source.parentSessionID,
-                    agentDepth: source.depth,
-                    agentPath: source.agentPath,
-                    agentNickname: source.agentNickname,
-                    startedAt: normalized(timestamp, fallback: fallbackDate),
-                    updatedAt: fallbackDate
-                )
-            } else {
-                if var session = state.sessions[id] {
-                    if cwd != nil {
-                        session.projectID = project.id
-                        session.project = project.name
+            for id in candidate.sessions.keys {
+                if let path = candidate.sessions[id]?.filePath { candidate.sessions[id]?.filePath = Self.normalizedPath(path) }
+            }
+            candidate.offsets = Dictionary(candidate.offsets.map { (Self.normalizedPath($0.key), $0.value) }, uniquingKeysWith: max)
+            candidate.pathToSession = Dictionary(candidate.pathToSession.map { (Self.normalizedPath($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
+            candidate.sourceStamps = candidate.sourceStamps.map { Dictionary($0.map { (Self.normalizedPath($0.key), $0.value) }, uniquingKeysWith: { first, _ in first }) }
+            guard [6, 7].contains(candidate.schemaVersion),
+                  candidate.dataDirectoryIdentity == nil || candidate.dataDirectoryIdentity == identity ||
+                  candidate.dataDirectoryIdentity == dataDirectory.path else { throw IndexerError.incompatibleStore }
+            // A v6 index has no root identity. Only migrate sources contained in this root.
+            guard candidate.sessions.values.allSatisfy({ $0.filePath.hasPrefix(dataDirectory.path + "/") }) else {
+                throw IndexerError.incompatibleStore
+            }
+            state = candidate
+            persisted = candidate.schemaVersion == 7 && candidate.parserVersion == 2 && url == storeURL
+            if !persisted || candidate.parserVersion != 2 {
+                for id in Array(state.sessions.keys) {
+                    guard var session = state.sessions[id] else { continue }
+                    session.needsBackfill = true; session.isFullyIndexed = false
+                    session.usagePoints = session.usagePoints.map { point in
+                        var copy = point; copy.attribution = "legacy"; return copy
                     }
-                    session.sourceKind = source.kind ?? session.sourceKind
-                    session.parentSessionID = source.parentSessionID ?? session.parentSessionID
-                    session.agentDepth = source.depth ?? session.agentDepth
-                    session.agentPath = source.agentPath ?? session.agentPath
-                    session.agentNickname = source.agentNickname ?? session.agentNickname
                     state.sessions[id] = session
                 }
             }
-
-        case let .turnContext(model, reasoningEffort, cwd, timestamp):
-            let id = ensureSession(for: file, timestamp: timestamp, fallbackDate: fallbackDate)
-            if let model {
-                state.sessions[id]?.model = model
-                state.sessions[id]?.modelIsInferred = false
-            }
-            if let reasoningEffort { state.sessions[id]?.reasoningEffort = reasoningEffort }
-            if cwd != nil {
-                let project = projectIdentity(from: cwd)
-                state.sessions[id]?.projectID = project.id
-                state.sessions[id]?.project = project.name
-            }
-
-        case let .tokenCount(cumulative, last, contextWindow, quotas, timestamp):
-            let eventDate = normalized(timestamp, fallback: fallbackDate)
-            let id = ensureSession(for: file, timestamp: eventDate, fallbackDate: fallbackDate)
-            guard var session = state.sessions[id] else { return }
-
-            if let cumulative {
-                if bootstrap && session.lastCumulative == nil {
-                    session.total = cumulative
-                    session.lastCumulative = cumulative
-                    session.usagePoints = [UsagePoint(
-                        timestamp: eventDate,
-                        delta: cumulative,
-                        model: session.model,
-                        reasoningEffort: session.reasoningEffort,
-                        serviceTier: session.serviceTier,
-                        isLongContext: nil
-                    )]
-                } else {
-                    var accumulator = TokenAccumulator(accumulated: session.total, lastCumulative: session.lastCumulative)
-                    let delta = accumulator.ingest(cumulative: cumulative)
-                    session.total = accumulator.accumulated
-                    session.lastCumulative = accumulator.lastCumulative
-                    if delta.total > 0 {
-                        session.usagePoints.append(UsagePoint(
-                            timestamp: eventDate,
-                            delta: delta,
-                            model: session.model,
-                            reasoningEffort: session.reasoningEffort,
-                            serviceTier: session.serviceTier,
-                            isLongContext: bootstrap ? nil : last.map { $0.input > 272_000 }
-                        ))
-                    }
-                }
-            }
-            session.lastRequest = last
-            session.contextWindow = contextWindow ?? session.contextWindow
-            session.updatedAt = max(session.updatedAt, eventDate)
-            state.sessions[id] = session
-
-            for quota in quotas {
-                recordQuota(quota)
-            }
-
-        case let .threadSettings(model, reasoningEffort, serviceTier, timestamp):
-            let eventDate = normalized(timestamp, fallback: fallbackDate)
-            let id = ensureSession(for: file, timestamp: eventDate, fallbackDate: fallbackDate)
-            if let model {
-                state.sessions[id]?.model = model
-                state.sessions[id]?.modelIsInferred = false
-            }
-            if let reasoningEffort { state.sessions[id]?.reasoningEffort = reasoningEffort }
-            if let serviceTier { state.sessions[id]?.serviceTier = serviceTier }
-
-        case let .taskStarted(turnID, timestamp):
-            let eventDate = normalized(timestamp, fallback: fallbackDate)
-            let id = ensureSession(for: file, timestamp: eventDate, fallbackDate: fallbackDate)
-            if var session = state.sessions[id] {
-                session.activeTurnID = turnID ?? "unknown-turn"
-                session.lastTaskStartedAt = eventDate
-                session.updatedAt = max(session.updatedAt, eventDate)
-                state.sessions[id] = session
-            }
-
-        case let .taskCompleted(turnID, timestamp):
-            let eventDate = normalized(timestamp, fallback: fallbackDate)
-            let id = ensureSession(for: file, timestamp: eventDate, fallbackDate: fallbackDate)
-            if var session = state.sessions[id] {
-                if turnID == nil || session.activeTurnID == nil || session.activeTurnID == turnID {
-                    session.activeTurnID = nil
-                }
-                session.lastTaskCompletedAt = eventDate
-                session.updatedAt = max(session.updatedAt, eventDate)
-                state.sessions[id] = session
-            }
-
-        case let .compaction(timestamp):
-            let eventDate = normalized(timestamp, fallback: fallbackDate)
-            let id = ensureSession(for: file, timestamp: eventDate, fallbackDate: fallbackDate)
-            if var session = state.sessions[id] {
-                session.compactionCount += 1
-                session.lastCompactionAt = eventDate
-                session.updatedAt = max(session.updatedAt, eventDate)
-                state.sessions[id] = session
-            }
-
-        case .knownOther:
-            break
-        case .unknown:
-            state.unknownEventCount += 1
+            lastSaveAt = (try? fm.attributesOfItem(atPath: storeURL.path)[.modificationDate] as? Date) ?? .distantPast
         }
+        state.schemaVersion = 7
+        state.parserVersion = 2
+        state.dataDirectoryIdentity = identity
+        state.sourceStamps = state.sourceStamps ?? [:]
+        loaded = true
     }
 
-    private func ensureSession(for file: URL, timestamp: Date, fallbackDate: Date) -> String {
-        if let id = state.pathToSession[file.path] { return id }
-        let fallbackID = file.deletingPathExtension().lastPathComponent
-        state.pathToSession[file.path] = fallbackID
-        if state.sessions[fallbackID] == nil {
-            state.sessions[fallbackID] = SessionRecord(
-                id: fallbackID,
-                filePath: file.path,
-                startedAt: normalized(timestamp, fallback: fallbackDate),
-                updatedAt: fallbackDate
-            )
+    public func loadSnapshot() throws -> MonitorSnapshot {
+        try loadIfNeeded()
+        if cachedSnapshot == nil { cachedSnapshot = makeSnapshot() }
+        return cachedSnapshot!
+    }
+
+    public func refresh() throws -> MonitorSnapshot { try refreshIfNeeded().snapshot }
+
+    public func refreshIfNeeded(changedURLs: Set<URL>? = nil, now: Date = Date(), calendar: Calendar = .current) throws -> IndexRefreshResult {
+        try loadIfNeeded()
+        let initial = cachedSnapshot == nil
+        let dayChanged = snapshotDay != calendar.startOfDay(for: now) || snapshotTimeZone != calendar.timeZone
+        let normalizedChanges = changedURLs.map { Set($0.map { URL(fileURLWithPath: Self.normalizedPath($0.path)) }) }
+        let discover = normalizedChanges == nil || normalizedChanges!.contains {
+            $0.pathExtension != "jsonl" || $0.lastPathComponent == "session_index.jsonl" || state.pathToSession[$0.path] == nil
         }
-        return fallbackID
-    }
-
-    private func resetFile(_ path: String) {
-        if let id = state.pathToSession.removeValue(forKey: path) { state.sessions.removeValue(forKey: id) }
-        state.offsets.removeValue(forKey: path)
-    }
-
-    private func projectIdentity(from cwd: String?) -> (id: String, name: String) {
-        guard let cwd, !cwd.isEmpty else { return ("unknown", "未知项目") }
-        let url = URL(fileURLWithPath: cwd).standardizedFileURL
-        return (url.path, url.lastPathComponent)
-    }
-
-    @discardableResult
-    private func applyConversationTitles() -> Bool {
-        let url = dataDirectory.appendingPathComponent("session_index.jsonl")
-        guard let data = try? Data(contentsOf: url) else { return false }
-        let decoder = JSONDecoder()
         var changed = false
-        for line in data.split(separator: 0x0A, omittingEmptySubsequences: true) {
-            guard let item = try? decoder.decode(SessionIndexEntry.self, from: Data(line)),
-                  let title = item.threadName?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !title.isEmpty else { continue }
-            guard state.sessions[item.id]?.conversationTitle != title else { continue }
-            state.sessions[item.id]?.conversationTitle = title
-            changed = true
+        if discover {
+            let found = try discoverSources()
+            changed = issues != found.issues
+            issues = found.issues
+            sourcePaths = Dictionary(uniqueKeysWithValues: found.files.filter { !$0.conflict }.map { ($0.id, $0.file) })
+            let present = Set(found.files.map(\.id))
+            for id in state.sessions.keys where !present.contains(id) {
+                if state.sessions[id]?.sourceIssue != "来源暂时不可用，保留累计" {
+                    state.sessions[id]?.sourceIssue = "来源暂时不可用，保留累计"; changed = true
+                }
+            }
+            for source in found.files {
+                try Task.checkCancellation()
+                if source.conflict {
+                    if state.sessions[source.id]?.sourceIssue != "同一会话来源冲突，保留累计" {
+                        state.sessions[source.id]?.sourceIssue = "同一会话来源冲突，保留累计"; changed = true
+                    }
+                    continue
+                }
+                changed = try update(source.file, id: source.id, stamp: source.stamp) || changed
+            }
+        } else {
+            for file in normalizedChanges ?? [] {
+                guard let id = state.pathToSession[file.path], let stamp = try? SourceStamp(url: file) else { continue }
+                changed = try update(file, id: id, stamp: stamp) || changed
+            }
+        }
+        changed = applyTitles() || changed
+        if changed { stateGeneration += 1 }
+        if changed || initial || dayChanged {
+            normalizeQuotaHistory()
+            cachedSnapshot = makeSnapshot(now: now, calendar: calendar)
+        }
+        if changed || !persisted {
+            dirty = true
+            if persisted { scheduleSave() } else { try saveImmediately() }
+        }
+        return IndexRefreshResult(snapshot: cachedSnapshot ?? makeSnapshot(now: now, calendar: calendar), didChange: changed || initial || dayChanged)
+    }
+
+    private func update(_ file: URL, id: String, stamp: SourceStamp) throws -> Bool {
+        if jobs[id] != nil { return false }
+        let old = state.sessions[id]
+        let oldPath = old?.filePath ?? file.path
+        let previousStamp = state.sourceStamps?[oldPath]
+        let offset = state.offsets[oldPath] ?? 0
+        let moved = oldPath != file.path
+        let unchanged = previousStamp.map { stamp.unchanged(from: $0) } ?? false
+        if unchanged && !moved && old?.needsBackfill != true && old?.sourceIssue == nil { return false }
+        let appendSafe = previousStamp.map { stamp.sameFile(as: $0) && stamp.size >= offset &&
+            (stamp.size > $0.size || stamp.unchanged(from: $0)) } ?? false
+        if let previousStamp, old?.needsBackfill != true,
+           !(try SourceVerification.matches(file, seal: previousStamp, allBlocks: !appendSafe || moved)) {
+            if state.sessions[id]?.sourceIssue == "来源已改写，保留累计待核对" { return false }
+            state.sessions[id]?.sourceIssue = "来源已改写，保留累计待核对"
+            return true
+        }
+        if let old, old.needsBackfill != true, appendSafe {
+            let inherited = try old.forkedFromID.flatMap { try parentTurns($0) }
+            var reader = SessionIngestor(session: old, inheritedTurnIDs: inherited)
+            reader.session.filePath = file.path
+            reader.session.sourceIssue = nil
+            let result = try JSONLStreamReader.read(file: file, from: offset, through: stamp.size) {
+                reader.apply($0, fallbackDate: stamp.modifiedAt)
+            }
+            try commit(reader, file: file, offset: result.completeOffset, stamp: stamp, previous: previousStamp)
+            if moved { state.offsets.removeValue(forKey: oldPath); state.pathToSession.removeValue(forKey: oldPath); state.sourceStamps?.removeValue(forKey: oldPath) }
+            return true
+        }
+        var record = SessionRecord(id: id, filePath: file.path, startedAt: stamp.modifiedAt, updatedAt: stamp.modifiedAt)
+        record.conversationTitle = old?.conversationTitle
+        record.forkedFromID = try sourceMetadata(file)?.forkedFromID
+        let inherited = try record.forkedFromID.flatMap { try parentTurns($0) }
+        var job = Backfill(file: file, stamp: stamp, reader: SessionIngestor(session: record, inheritedTurnIDs: inherited))
+        let result = try JSONLStreamReader.read(file: file, from: 0, through: stamp.size, byteLimit: chunkBudget) {
+            job.reader.apply($0, fallbackDate: stamp.modifiedAt)
+        }
+        job.offset = result.completeOffset
+        if try isComplete(job) {
+            job.reader.session.isFullyIndexed = true
+            job.reader.session.needsBackfill = false
+            try commit(job.reader, file: file, offset: job.offset, stamp: stamp, replaceProjection: true)
+        } else {
+            jobs[id] = job
+            if state.sessions[id] == nil { state.sessions[id] = job.reader.session }
+            state.sessions[id]?.needsBackfill = true
+            state.sessions[id]?.isFullyIndexed = false
+            state.sessions[id]?.sourceIssue = nil
+        }
+        return true
+    }
+
+    // One bounded chunk per call. Existing totals remain visible until a complete replacement is ready.
+    public func backfillNext() throws -> IndexRefreshResult? {
+        guard let id = jobs.keys.sorted(by: { (state.sessions[$0]?.updatedAt ?? .distantPast) > (state.sessions[$1]?.updatedAt ?? .distantPast) }).first,
+              var job = jobs.removeValue(forKey: id) else { return nil }
+        do {
+            let current = try SourceStamp(url: job.file)
+            guard current.sameFile(as: job.stamp), current.size >= job.stamp.size,
+                  current.size != job.stamp.size || current.modifiedAt == job.stamp.modifiedAt else {
+                state.sessions[id]?.sourceIssue = "补齐期间来源已改写，等待重新核对"
+                cachedSnapshot = makeSnapshot()
+                return IndexRefreshResult(snapshot: cachedSnapshot!, didChange: true)
+            }
+            let result = try JSONLStreamReader.read(file: job.file, from: job.offset, through: job.stamp.size, byteLimit: chunkBudget) {
+                job.reader.apply($0, fallbackDate: job.stamp.modifiedAt)
+            }
+            job.offset = result.completeOffset
+            if try isComplete(job) {
+                job.reader.session.isFullyIndexed = true
+                job.reader.session.needsBackfill = false
+                try commit(job.reader, file: job.file, offset: job.offset, stamp: job.stamp, replaceProjection: true)
+                _ = applyTitles()
+                normalizeQuotaHistory()
+                stateGeneration += 1
+                dirty = true; scheduleSave()
+                cachedSnapshot = makeSnapshot()
+                return IndexRefreshResult(snapshot: cachedSnapshot!, didChange: true)
+            }
+            jobs[id] = job
+            return IndexRefreshResult(snapshot: cachedSnapshot ?? makeSnapshot(), didChange: false)
+        } catch {
+            jobs[id] = job
+            throw error
+        }
+    }
+
+    private func isComplete(_ job: Backfill) throws -> Bool {
+        if job.offset >= job.stamp.size { return true }
+        // An unterminated final line belongs to the next append, not to this snapshot.
+        let handle = try FileHandle(forReadingFrom: job.file)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64(job.offset))
+        let tail = try handle.read(upToCount: Int(min(1_048_576, job.stamp.size - job.offset))) ?? Data()
+        return job.stamp.size - job.offset < 1_048_576 && !tail.contains(10)
+    }
+
+    private func commit(_ reader: SessionIngestor, file: URL, offset: Int64, stamp: SourceStamp, previous: SourceStamp? = nil, replaceProjection: Bool = false) throws {
+        let sealed = try SourceVerification.seal(file, stamp: stamp, through: offset, previous: previous)
+        if replaceProjection { projections.removeValue(forKey: reader.session.id) }
+        for path in state.pathToSession.keys where state.pathToSession[path] == reader.session.id && path != file.path {
+            state.pathToSession.removeValue(forKey: path); state.offsets.removeValue(forKey: path); state.sourceStamps?.removeValue(forKey: path)
+        }
+        state.sessions[reader.session.id] = reader.session
+        state.offsets[file.path] = offset
+        state.pathToSession[file.path] = reader.session.id
+        state.sourceStamps?[file.path] = sealed
+        state.malformedLineCount += reader.malformed
+        for quota in reader.quotas {
+            if state.quotaByKind[quota.kind]?.capturedAt ?? .distantPast <= quota.capturedAt { state.quotaByKind[quota.kind] = quota }
+            state.quotaHistory.append(QuotaUsageSample(quota: quota))
+        }
+    }
+
+    public func rebuildFully() async throws -> MonitorSnapshot {
+        try loadIfNeeded()
+        let originalGeneration = stateGeneration
+        // Build in another actor; cancellation or any source conflict leaves the live state and store intact.
+        let candidate = UsageIndexer(dataDirectory: dataDirectory, storeURL: storeURL.appendingPathExtension(UUID().uuidString + ".candidate"))
+        await candidate.loadEmpty()
+        _ = try await candidate.refreshIfNeeded()
+        while try await candidate.backfillNext() != nil { try Task.checkCancellation() }
+        let replacement = await candidate.exportState()
+        guard replacement.sessions.values.allSatisfy({ $0.sourceIssue == nil }),
+              await candidate.sourceIssues().isEmpty else { throw IndexerError.invalidSource("来源缺失或冲突") }
+        let missing = Set(state.sessions.keys).subtracting(replacement.sessions.keys)
+        guard missing.isEmpty else { throw IndexerError.invalidSource("缺少 \(missing.count) 个已知会话的来源") }
+        let next = replacement
+        guard stateGeneration == originalGeneration else { throw IndexerError.invalidSource("重建期间有新数据到达，请重新重建") }
+        try Task.checkCancellation()
+        try write(next, to: storeURL)
+        pendingSave?.cancel(); pendingSave = nil
+        stateGeneration += 1
+        state = next; jobs = [:]; projections = [:]; dirty = false; persisted = true; lastSaveAt = Date()
+        cachedSnapshot = makeSnapshot()
+        return cachedSnapshot!
+    }
+
+    private func loadEmpty() { allowSaves = false; loaded = true; persisted = true; state.dataDirectoryIdentity = identity; state.sourceStamps = [:] }
+    private func exportState() -> IndexState { state }
+    private func sourceIssues() -> [String] { issues }
+
+    public func clearMonitorHistory() throws -> MonitorSnapshot {
+        let empty = IndexState()
+        try write(empty, to: storeURL)
+        pendingSave?.cancel(); pendingSave = nil
+        stateGeneration += 1
+        state = empty; loaded = false; jobs = [:]; projections = [:]; cachedSnapshot = nil; dirty = false
+        return MonitorSnapshot()
+    }
+
+    public func refreshCalendar(now: Date = Date(), calendar: Calendar = .current) -> IndexRefreshResult? {
+        guard cachedSnapshot != nil,
+              snapshotDay != calendar.startOfDay(for: now) || snapshotTimeZone != calendar.timeZone else { return nil }
+        cachedSnapshot = makeSnapshot(now: now, calendar: calendar)
+        return IndexRefreshResult(snapshot: cachedSnapshot!, didChange: true)
+    }
+
+    public func currentSnapshot() -> MonitorSnapshot { cachedSnapshot ?? makeSnapshot() }
+    public func flush() throws { if dirty { try saveImmediately() } }
+
+    public var watchedURLs: [URL] {
+        var urls = directories.union([dataDirectory])
+        urls.formUnion(unidentifiedSources)
+        urls.insert(dataDirectory.appendingPathComponent("session_index.jsonl"))
+        for session in state.sessions.values where session.activeTurnID != nil ||
+            (state.sourceStamps?[session.filePath]?.modifiedAt ?? session.updatedAt) > Date().addingTimeInterval(-3600) {
+            urls.insert(URL(fileURLWithPath: session.filePath))
+        }
+        return Array(urls)
+    }
+
+    private struct Source { var id: String; var file: URL; var stamp: SourceStamp; var conflict = false }
+    private func discoverSources() throws -> (files: [Source], issues: [String]) {
+        let fm = FileManager.default
+        let roots = ["sessions", "archived_sessions"].map { dataDirectory.appendingPathComponent($0) }
+        guard roots.contains(where: { fm.fileExists(atPath: $0.path) }) else { throw IndexerError.dataDirectoryMissing }
+        var byID: [String: Source] = [:]
+        var errors: [String] = []
+        unidentifiedSources = []
+        directories = Set(roots.filter { fm.fileExists(atPath: $0.path) })
+        for root in roots {
+            guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { continue }
+            for case let discovered as URL in enumerator {
+                let file = URL(fileURLWithPath: Self.normalizedPath(discovered.path))
+                try Task.checkCancellation()
+                if (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { directories.insert(file); continue }
+                guard file.pathExtension == "jsonl" else { continue }
+                do {
+                    let stamp = try SourceStamp(url: file)
+                    let oldStamp = state.sourceStamps?[file.path]
+                    let id = oldStamp.map { stamp.sameFile(as: $0) && (stamp.size > $0.size || stamp.unchanged(from: $0)) } == true
+                        ? state.pathToSession[file.path] : nil
+                    guard let resolved = try id ?? sourceID(file) else {
+                        unidentifiedSources.insert(file)
+                        errors.append("无法识别来源：\(file.lastPathComponent)"); continue
+                    }
+                    let incoming = Source(id: resolved, file: file, stamp: stamp)
+                    if var previous = byID[resolved] {
+                        if previous.conflict { continue }
+                        let short = previous.stamp.size <= stamp.size ? previous : incoming
+                        let long = previous.stamp.size <= stamp.size ? incoming : previous
+                        if try SourceVerification.isPrefix( short.file, of: long.file, length: short.stamp.size) {
+                            byID[resolved] = long
+                        } else {
+                            previous.conflict = true; byID[resolved] = previous
+                            errors.append("同一会话的两个来源内容不同：\(resolved)")
+                        }
+                    } else { byID[resolved] = incoming }
+                } catch { errors.append("来源读取失败：\(file.lastPathComponent)") }
+            }
+        }
+        return (byID.values.sorted { $0.stamp.modifiedAt > $1.stamp.modifiedAt }, errors.sorted())
+    }
+
+    private func firstSourceLine(_ file: URL) throws -> Data? {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var line = Data()
+        while line.count <= 1_048_576 {
+            try Task.checkCancellation()
+            guard let chunk = try handle.read(upToCount: 4096), !chunk.isEmpty else { return nil }
+            if let newline = chunk.firstIndex(of: 10) {
+                line.append(chunk[..<newline])
+                return line.count <= 1_048_576 ? line : nil
+            }
+            line.append(chunk)
+        }
+        return nil
+    }
+
+    private func sourceID(_ file: URL) throws -> String? {
+        guard let first = try firstSourceLine(file),
+              case let .sessionMeta(id, _, _, _) = CodexEventParser().parse(line: first) else { return nil }
+        return id
+    }
+
+    private func sourceMetadata(_ file: URL) throws -> SessionSourceMetadata? {
+        guard let line = try firstSourceLine(file),
+              case let .sessionMeta(_, _, source, _) = CodexEventParser().parse(line: line) else { return nil }
+        return source
+    }
+
+    private func parentTurns(_ id: String) throws -> Set<String>? {
+        guard let file = sourcePaths[id] ?? state.sessions[id].map({ URL(fileURLWithPath: $0.filePath) }),
+              let stamp = try? SourceStamp(url: file) else { return nil }
+        if let cached = turnCache[id], stamp.unchanged(from: cached.stamp) { return cached.ids }
+        let prior = turnCache[id]
+        let append = prior.map { stamp.sameFile(as: $0.stamp) && stamp.size >= $0.offset } ?? false
+        var ids = append ? prior!.ids : []
+        let parser = CodexEventParser()
+        let result = try JSONLStreamReader.read(file: file, from: append ? prior!.offset : 0, through: stamp.size) { line in
+            guard line.prefix(512).range(of: Data("\"task_started\"".utf8)) != nil,
+                  case let .taskStarted(turnID, _) = parser.parse(line: line), let turnID else { return }
+            ids.insert(turnID)
+        }
+        turnCache[id] = (stamp, result.completeOffset, ids)
+        return ids
+    }
+
+    private func applyTitles() -> Bool {
+        let file = dataDirectory.appendingPathComponent("session_index.jsonl")
+        if let stamp = try? SourceStamp(url: file), titleStamp.map({ stamp.unchanged(from: $0) }) != true,
+           let data = try? Data(contentsOf: file) {
+            struct Entry: Decodable { var id: String; var thread_name: String?; var updated_at: String? }
+            let decoder = JSONDecoder()
+            var titles: [String: String] = [:]
+            var dates: [String: Date] = [:]
+            for line in data.split(separator: 10) {
+                guard let entry = try? decoder.decode(Entry.self, from: Data(line)),
+                      let title = entry.thread_name?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { continue }
+                let date = entry.updated_at.flatMap(DateParser.parse)
+                if let previous = dates[entry.id], let date, date < previous { continue }
+                titles[entry.id] = title
+                dates[entry.id] = date
+            }
+            latestTitles = titles; titleStamp = stamp
+        }
+        var changed = false
+        for (id, title) in latestTitles where state.sessions[id] != nil && state.sessions[id]?.conversationTitle != title {
+            state.sessions[id]?.conversationTitle = title; changed = true
         }
         return changed
     }
 
-    @discardableResult
-    private func resolveInheritedModels() -> Bool {
-        var didChange = false
-        for _ in 0..<4 {
-            var changed = false
-            for id in Array(state.sessions.keys) {
-                guard var session = state.sessions[id], session.model == nil,
-                      let parentID = session.parentSessionID,
-                      let parentModel = state.sessions[parentID]?.model else { continue }
-                session.model = parentModel
-                session.modelIsInferred = true
-                state.sessions[id] = session
-                changed = true
-                didChange = true
-            }
-            if !changed { break }
-        }
-        return didChange
-    }
-
-    private func normalized(_ date: Date, fallback: Date) -> Date {
-        date == .distantPast ? fallback : date
-    }
-
-    private func recordQuota(_ quota: QuotaWindow) {
-        guard quota.isGlobalCodexQuota else { return }
-        if state.quotaByKind[quota.kind]?.capturedAt ?? .distantPast <= quota.capturedAt {
-            state.quotaByKind[quota.kind] = quota
-        }
-        state.quotaHistory.append(QuotaUsageSample(quota: quota))
-    }
-
     private func normalizeQuotaHistory() {
-        let newestCapture = state.quotaByKind.values.map(\.capturedAt).max() ?? Date()
-        let cutoff = newestCapture.addingTimeInterval(-28 * 86_400)
-        let ordered = state.quotaHistory
-            .filter { $0.capturedAt >= cutoff }
-            .sorted { lhs, rhs in
-                if lhs.capturedAt == rhs.capturedAt { return lhs.usedPercent < rhs.usedPercent }
-                return lhs.capturedAt < rhs.capturedAt
-            }
-        var normalized: [QuotaUsageSample] = []
-        for sample in ordered {
-            if let last = normalized.last,
-               last.kind == sample.kind,
-               last.limitID == sample.limitID,
-               resetDatesMatch(last.resetsAt, sample.resetsAt),
-               abs(last.usedPercent - sample.usedPercent) < 0.0001 {
-                continue
-            }
-            normalized.append(sample)
-        }
-        state.quotaHistory = normalized
-    }
-
-    private func resetDatesMatch(_ lhs: Date?, _ rhs: Date?) -> Bool {
-        switch (lhs, rhs) {
-        case let (.some(left), .some(right)): abs(left.timeIntervalSince(right)) < 5
-        case (.none, .none): true
-        default: false
+        let cutoff = (state.quotaByKind.values.map(\.capturedAt).max() ?? Date()).addingTimeInterval(-28 * 86400)
+        var seen: [String: QuotaUsageSample] = [:]
+        state.quotaHistory = state.quotaHistory.filter { $0.capturedAt >= cutoff }.sorted { $0.capturedAt < $1.capturedAt }.filter { sample in
+            let key = "\(sample.kind.rawValue):\(sample.limitID ?? "codex")"
+            defer { seen[key] = sample }
+            guard let last = seen[key] else { return true }
+            return last.usedPercent != sample.usedPercent || abs((last.resetsAt ?? .distantPast).timeIntervalSince(sample.resetsAt ?? .distantPast)) >= 5
         }
     }
 
-    private func snapshot() -> MonitorSnapshot {
-        let sessions = state.sessions.values.sorted { $0.updatedAt > $1.updatedAt }
-        return MonitorSnapshot(
-            sessions: sessions,
-            quotaByKind: state.quotaByKind,
-            quotaHistory: state.quotaHistory,
-            daily: Self.aggregateDaily(sessions),
-            malformedLineCount: state.malformedLineCount,
-            isIndexing: false,
-            lastRefresh: Date()
-        )
+    private func makeSnapshot(now: Date = Date(), calendar: Calendar = .current) -> MonitorSnapshot {
+        if snapshotTimeZone != calendar.timeZone { projections = [:] }
+        let sessions = state.sessions.values.map { raw -> SessionRecord in
+            var result = raw
+            let count = raw.usagePoints.count + (raw.adjustments?.count ?? 0)
+            if let cache = projections[raw.id], cache.total == raw.total, cache.count == count {
+                result.usagePoints = cache.record.usagePoints; result.adjustments = cache.record.adjustments
+                result.pricingSummary = cache.record.pricingSummary
+            } else {
+                result.pricingSummary = PricingCatalog.estimate(session: raw)
+                struct Key: Hashable { var day: Date; var model: String?; var effort: String?; var tier: String?; var long: Bool?; var attribution: String? }
+                var points: [Key: UsagePoint] = [:]
+                var order: [Key: Int] = [:]
+                for (index, point) in raw.usagePoints.enumerated() {
+                    let key = Key(day: calendar.startOfDay(for: point.timestamp), model: point.model, effort: point.reasoningEffort,
+                                  tier: point.serviceTier, long: point.isLongContext, attribution: point.attribution)
+                    order[key] = index
+                    if points[key] != nil { points[key]?.delta += point.delta }
+                    else { var copy = point; copy.timestamp = key.day; points[key] = copy }
+                }
+                result.usagePoints = points.sorted { lhs, rhs in
+                    lhs.key.day == rhs.key.day ? order[lhs.key, default: 0] < order[rhs.key, default: 0] : lhs.key.day < rhs.key.day
+                }.map(\.value)
+                // Corrections have no defensible historical day/model allocation.
+                result.adjustments = raw.adjustments
+                projections[raw.id] = (raw.total, count, result)
+            }
+            return result
+        }.sorted { $0.updatedAt > $1.updatedAt }
+        snapshotDay = calendar.startOfDay(for: now); snapshotTimeZone = calendar.timeZone
+        return MonitorSnapshot(sessions: sessions, quotaByKind: state.quotaByKind, quotaHistory: state.quotaHistory,
+            daily: Self.aggregateDaily(sessions, calendar: calendar, now: now), malformedLineCount: state.malformedLineCount,
+            isIndexing: !jobs.isEmpty || state.sessions.values.contains { $0.needsBackfill == true }, lastRefresh: now, indexingIssues: issues)
     }
 
     public static func aggregateDaily(_ sessions: [SessionRecord], calendar: Calendar = .current, now: Date = Date(), days: Int = 30) -> [DailyUsage] {
         guard days > 0 else { return [] }
         let today = calendar.startOfDay(for: now)
         let start = calendar.date(byAdding: .day, value: -(days - 1), to: today) ?? today
-        var usageByDate: [Date: TokenUsage] = [:]
-        var sessionsByDate: [Date: Set<String>] = [:]
-
+        var totals: [Date: TokenUsage] = [:]
+        var ids: [Date: Set<String>] = [:]
         for session in sessions {
-            for point in session.usagePoints {
+            for point in session.usagePoints where point.attribution == nil {
                 let day = calendar.startOfDay(for: point.timestamp)
                 guard day >= start && day <= today else { continue }
-                usageByDate[day, default: .zero] += point.delta
-                sessionsByDate[day, default: []].insert(session.id)
+                totals[day, default: .zero] += point.delta; ids[day, default: []].insert(session.id)
             }
         }
-
-        return (0..<days).compactMap { index in
-            guard let date = calendar.date(byAdding: .day, value: index, to: start) else { return nil }
-            return DailyUsage(date: date, usage: usageByDate[date, default: .zero], sessionCount: sessionsByDate[date, default: []].count)
+        return (0..<days).compactMap { n in
+            guard let day = calendar.date(byAdding: .day, value: n, to: start) else { return nil }
+            return DailyUsage(date: day, usage: totals[day, default: .zero], sessionCount: ids[day, default: []].count)
         }
-    }
-
-    private static func load(from url: URL) -> (state: IndexState, isCurrent: Bool) {
-        let currentSchemaMarker = Data(#""schemaVersion":6"#.utf8)
-        guard let data = try? Data(contentsOf: url),
-              data.range(of: currentSchemaMarker) != nil,
-              let state = try? JSONDecoder().decode(IndexState.self, from: data),
-              state.schemaVersion == 6 else {
-            return (IndexState(), false)
-        }
-        return (state, true)
     }
 
     private func scheduleSave() {
-        guard stateIsDirty, pendingSaveTask == nil else { return }
-        let elapsed = Date().timeIntervalSince(lastSaveAt)
-        let delay = max(2, Self.minimumSaveInterval - elapsed)
-        pendingSaveTask = Task { [weak self] in
+        guard allowSaves, dirty, pendingSave == nil else { return }
+        let delay = max(2, 300 - Date().timeIntervalSince(lastSaveAt))
+        pendingSave = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
-            await self?.flushScheduledSave()
+            await self?.scheduledSave()
         }
     }
-
-    private func flushScheduledSave() {
-        pendingSaveTask = nil
-        guard stateIsDirty else { return }
+    private func scheduledSave() {
+        pendingSave = nil
         do { try saveImmediately() }
-        catch {
-            lastSaveAt = Date()
-            scheduleSave()
-        }
+        catch { issues.append("索引保存失败：\(error.localizedDescription)"); lastSaveAt = Date(); scheduleSave() }
     }
-
     private func saveImmediately() throws {
-        try FileManager.default.createDirectory(at: storeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let data = try JSONEncoder().encode(state)
-        try data.write(to: storeURL, options: .atomic)
-        stateIsDirty = false
-        hasPersistedCurrentSchema = true
-        lastSaveAt = Date()
-        pendingSaveTask?.cancel()
-        pendingSaveTask = nil
+        try write(state, to: storeURL)
+        dirty = false; persisted = true; lastSaveAt = Date()
+        pendingSave?.cancel(); pendingSave = nil
     }
-
-    private func readRange(_ file: URL, offset: Int64, length: Int64) throws -> Data {
-        let handle = try FileHandle(forReadingFrom: file)
-        defer { try? handle.close() }
-        try handle.seek(toOffset: UInt64(offset))
-        return try handle.read(upToCount: Int(length)) ?? Data()
-    }
-
-    private enum TailEventKind { case token, lifecycle }
-
-    private struct HistoricalMetadataSummary {
-        var compactionCount = 0
-        var lastCompactionAt: Date?
-    }
-
-    private func scanHistoricalMetadata(in file: URL, size: Int64) throws -> HistoricalMetadataSummary {
-        guard size > 0 else { return HistoricalMetadataSummary() }
-        let patterns = [
-            Data(#""type":"event_msg","payload":{"type":"context_compacted""#.utf8),
-            Data(#""type":"event_msg","payload":{"type":"compaction""#.utf8),
-            Data(#""type":"response_item","payload":{"type":"compaction""#.utf8)
-        ]
-        let timestampMarker = Data(#""timestamp":""#.utf8)
-        let quote = Data([0x22])
-        let chunkSize: Int64 = 4_194_304
-        let overlap = 512
-        var cursor: Int64 = 0
-        var carry = Data()
-        var matchedOffsets: Set<Int64> = []
-        var result = HistoricalMetadataSummary()
-
-        let fractionalFormatter = ISO8601DateFormatter()
-        fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let standardFormatter = ISO8601DateFormatter()
-        standardFormatter.formatOptions = [.withInternetDateTime]
-
-        while cursor < size {
-            let length = min(chunkSize, size - cursor)
-            let chunk = try readRange(file, offset: cursor, length: length)
-            var combined = carry
-            combined.append(chunk)
-            let combinedBaseOffset = cursor - Int64(carry.count)
-
-            for pattern in patterns {
-                var searchStart = combined.startIndex
-                while searchStart < combined.endIndex,
-                      let match = combined.range(of: pattern, in: searchStart..<combined.endIndex) {
-                    let absoluteOffset = combinedBaseOffset + Int64(match.lowerBound)
-                    if matchedOffsets.insert(absoluteOffset).inserted {
-                        result.compactionCount += 1
-                        let prefixStart = max(combined.startIndex, match.lowerBound - overlap)
-                        if let marker = combined.range(
-                            of: timestampMarker,
-                            options: .backwards,
-                            in: prefixStart..<match.lowerBound
-                        ), let endQuote = combined.range(of: quote, in: marker.upperBound..<match.lowerBound) {
-                            let rawTimestamp = String(decoding: combined[marker.upperBound..<endQuote.lowerBound], as: UTF8.self)
-                            if let timestamp = fractionalFormatter.date(from: rawTimestamp) ?? standardFormatter.date(from: rawTimestamp),
-                               result.lastCompactionAt == nil || timestamp > result.lastCompactionAt! {
-                                result.lastCompactionAt = timestamp
-                            }
-                        }
-                    }
-                    searchStart = match.upperBound
-                }
-            }
-
-            cursor += Int64(chunk.count)
-            carry = Data(combined.suffix(overlap))
-            if chunk.isEmpty { break }
-        }
-        return result
-    }
-
-    private func lastInterestingLine(in file: URL, size: Int64, maximumSearchBytes: Int64, kind: TailEventKind) throws -> Data? {
-        let chunkSize: Int64 = 262_144
-        var cursor = size
-        let floor = max(0, size - maximumSearchBytes)
-        var carry = Data()
-
-        while cursor > floor {
-            let length = min(chunkSize, cursor - floor)
-            cursor -= length
-            let chunk = try readRange(file, offset: cursor, length: length)
-            var combined = chunk
-            combined.append(carry)
-            let lines = combined.split(separator: 0x0A, omittingEmptySubsequences: false)
-            carry = Data(lines.first ?? Data.SubSequence())
-
-            for line in lines.dropFirst().reversed() {
-                let data = Data(line)
-                if matchesTailEvent(data, kind: kind) { return data }
-            }
-        }
-        if matchesTailEvent(carry, kind: kind) { return carry }
-        return nil
-    }
-
-    private func matchesTailEvent(_ data: Data, kind: TailEventKind) -> Bool {
-        switch (kind, parser.parse(line: data)) {
-        case (.token, .tokenCount): true
-        case (.lifecycle, .taskStarted), (.lifecycle, .taskCompleted): true
-        default: false
-        }
-    }
-
-    private func lastCompleteLineOffset(_ file: URL, size: Int64) throws -> Int64 {
-        guard size > 0 else { return 0 }
-        let length = min(size, 65_536)
-        let tail = try readRange(file, offset: size - length, length: length)
-        guard let newline = tail.lastIndex(of: 0x0A) else { return 0 }
-        return size - length + Int64(newline + 1)
-    }
-}
-
-private struct SessionIndexEntry: Decodable {
-    let id: String
-    let threadName: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case threadName = "thread_name"
-    }
-}
-
-public enum JSONLStreamReader {
-    public struct Result: Sendable { public let completeOffset: Int64 }
-
-    public static func read(file: URL, from offset: Int64, maxLineBytes: Int = 1_048_576, onLine: (Data) -> Void) throws -> Result {
-        let handle = try FileHandle(forReadingFrom: file)
-        defer { try? handle.close() }
-        try handle.seek(toOffset: UInt64(offset))
-
-        var absoluteOffset = offset
-        var completeOffset = offset
-        var buffer = Data()
-        var discardingOversizedLine = false
-
-        while let chunk = try handle.read(upToCount: 262_144), !chunk.isEmpty {
-            absoluteOffset += Int64(chunk.count)
-            for byte in chunk {
-                if byte == 0x0A {
-                    if !discardingOversizedLine && !buffer.isEmpty { onLine(buffer) }
-                    buffer.removeAll(keepingCapacity: true)
-                    discardingOversizedLine = false
-                    completeOffset = absoluteOffset - Int64(chunk.count) + Int64(chunk.distance(from: chunk.startIndex, to: chunk.firstIndex(of: byte) ?? chunk.startIndex)) + 1
-                } else if !discardingOversizedLine {
-                    if buffer.count < maxLineBytes { buffer.append(byte) }
-                    else { buffer.removeAll(keepingCapacity: false); discardingOversizedLine = true }
-                }
-            }
-            // Recompute from seek position to avoid ambiguity when a chunk has several newlines.
-            if let lastNewline = chunk.lastIndex(of: 0x0A) {
-                completeOffset = absoluteOffset - Int64(chunk.count) + Int64(lastNewline + 1)
-            }
-        }
-        return Result(completeOffset: completeOffset)
+    private func write(_ candidate: IndexState, to url: URL) throws {
+        try Task.checkCancellation()
+        let data = try JSONEncoder().encode(candidate)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Task.checkCancellation()
+        try data.write(to: url, options: .atomic)
     }
 }
 
 public final class CodexFileWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "CodexMonitor.file-watcher", qos: .utility)
-    private var sources: [DispatchSourceFileSystemObject] = []
-    private var descriptors: [Int32] = []
-
+    private var sources: [String: DispatchSourceFileSystemObject] = [:]
     public init() {}
-
     deinit { stop() }
-
-    public func watch(_ urls: [URL], onChange: @escaping @Sendable () -> Void) {
-        stop()
-        for url in Array(Set(urls)) {
+    public func watch(_ urls: [URL], onChange: @escaping @Sendable (URL) -> Void) {
+        let paths = Set(urls.map(\.path))
+        for path in Array(sources.keys) where !paths.contains(path) { sources.removeValue(forKey: path)?.cancel() }
+        for url in Set(urls) where sources[url.path] == nil {
             let descriptor = open(url.path, O_EVTONLY)
             guard descriptor >= 0 else { continue }
-            let source = DispatchSource.makeFileSystemObjectSource(
-                fileDescriptor: descriptor,
-                eventMask: [.write, .extend, .rename, .delete, .attrib],
-                queue: queue
-            )
-            source.setEventHandler(handler: onChange)
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
+                eventMask: [.write, .extend, .rename, .delete, .attrib], queue: queue)
+            source.setEventHandler { onChange(url) }
             source.setCancelHandler { close(descriptor) }
-            descriptors.append(descriptor)
-            sources.append(source)
-            source.resume()
+            sources[url.path] = source; source.resume()
         }
     }
-
-    public func stop() {
-        for source in sources { source.cancel() }
-        sources.removeAll()
-        descriptors.removeAll()
-    }
+    public func stop() { for source in sources.values { source.cancel() }; sources.removeAll() }
 }

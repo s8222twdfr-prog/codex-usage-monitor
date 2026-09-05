@@ -1,0 +1,17 @@
+warning: /Users/LOCAL_USER/Library/org.swift.swiftpm/configuration is not accessible or not writable, disabling user-level cache features.
+warning: /Users/LOCAL_USER/Library/org.swift.swiftpm/security is not accessible or not writable, disabling user-level cache features.
+warning: /Users/LOCAL_USER/Library/Caches/org.swift.swiftpm is not accessible or not writable, disabling user-level cache features.
+warning: 'token monitor': failed storing manifest for 'token monitor' in cache: attempt to write a readonly database
+[0/1] Planning build
+Test Suite 'Selected tests' started at 2026-09-05 14:09:39.667.
+Test Suite 'CodexMonitorPackageTests.xctest' started at 2026-09-05 14:09:39.669.
+Test Suite 'CodexMonitorPackageTests.xctest' passed at 2026-09-05 14:09:39.669.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'Selected tests' passed at 2026-09-05 14:09:39.669.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.002) seconds
+􀟈  Test run started.
+􀄵  Testing Library Version: 1902
+􀄵  Target Platform: arm64e-apple-macos14.0
+􀟈  Test realDataSmokeTestWhenConfigured() started.
+􁁛  Test realDataSmokeTestWhenConfigured() passed after 40.469 seconds.
+􁁛  Test run with 1 test in 0 suites passed after 40.469 seconds.

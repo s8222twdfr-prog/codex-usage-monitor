@@ -35,7 +35,7 @@ public struct ModelPricing: Equatable, Sendable {
     }
 }
 
-public struct CostEstimate: Equatable, Sendable {
+public struct CostEstimate: Codable, Equatable, Sendable {
     public var uncachedInputUSD: Double
     public var cachedInputUSD: Double
     public var cacheWriteUSD: Double
@@ -84,15 +84,20 @@ public struct CostEstimate: Equatable, Sendable {
 }
 
 public enum PricingCatalog {
-    public static let versionDate = "2026-08-16"
+    public static let versionDate = "2026-09-05"
     public static let sourceURL = URL(string: "https://developers.openai.com/api/docs/pricing")!
 
     // Standard processing, USD per one million text tokens.
     private static let prices: [String: ModelPricing] = [
+        "gpt-6-astra": ModelPricing(
+            model: "gpt-6-astra",
+            shortContext: TokenRates(input: 10, cachedInput: 1, cacheWrite: 12.5, output: 50),
+            longContext: TokenRates(input: 20, cachedInput: 2, cacheWrite: 25, output: 75)
+        ),
         "gpt-5.6-sol": ModelPricing(
             model: "gpt-5.6-sol",
-            shortContext: TokenRates(input: 5, cachedInput: 0.5, cacheWrite: 6.25, output: 30),
-            longContext: TokenRates(input: 10, cachedInput: 1, cacheWrite: 12.5, output: 45)
+            shortContext: TokenRates(input: 4, cachedInput: 0.4, cacheWrite: 5, output: 20),
+            longContext: TokenRates(input: 8, cachedInput: 0.8, cacheWrite: 10, output: 30)
         ),
         "gpt-5.6-terra": ModelPricing(
             model: "gpt-5.6-terra",
@@ -124,9 +129,10 @@ public enum PricingCatalog {
     }
 
     public static func estimate(_ usage: TokenUsage, model: String?, serviceTier: String?, isLongContext: Bool?) -> CostEstimate {
-        guard let pricing = pricing(for: model) else {
+        guard let pricing = pricing(for: model), usage.hasValidTotals,
+              usage.cached >= 0, usage.cacheWrite >= 0, usage.cached + usage.cacheWrite <= usage.input else {
             return CostEstimate(
-                unpricedTokens: usage.total,
+                unpricedTokens: max(abs(usage.total), abs(usage.input) + abs(usage.output)),
                 unpricedModels: [model ?? "模型不可用"],
                 isApproximate: true
             )
@@ -134,6 +140,9 @@ public enum PricingCatalog {
 
         let baseRates = isLongContext == true ? pricing.longContext : pricing.shortContext
         let tier = (serviceTier ?? "default").lowercased()
+        guard ["default", "standard", "priority", "fast", "batch", "flex"].contains(tier) else {
+            return CostEstimate(unpricedTokens: usage.total, unpricedModels: ["未知服务档位：" + tier], isApproximate: true)
+        }
         let rates: TokenRates
         switch tier {
         case "priority", "fast": rates = baseRates.scaled(by: 2)
@@ -147,21 +156,26 @@ public enum PricingCatalog {
             cachedInputUSD: Double(usage.cached) / million * rates.cachedInput,
             cacheWriteUSD: Double(usage.cacheWrite) / million * rates.cacheWrite,
             outputUSD: Double(usage.output) / million * rates.output,
-            isApproximate: isLongContext == nil
+            isApproximate: isLongContext == nil || serviceTier == nil || !(usage.missingFields ?? []).isEmpty
         )
     }
 
     public static func estimate(session: SessionRecord) -> CostEstimate {
+        if let cached = session.pricingSummary { return cached }
         var result = CostEstimate.zero
         for point in session.usagePoints {
             result += estimate(
                 point.delta,
-                model: point.model ?? session.model,
-                serviceTier: point.serviceTier ?? session.serviceTier,
+                model: point.attribution == nil ? point.model : nil,
+                serviceTier: point.serviceTier,
                 isLongContext: point.isLongContext
             )
         }
-        result.isApproximate = result.isApproximate || !session.isFullyIndexed
+        for correction in session.adjustments ?? [] {
+            result.unpricedTokens += max(abs(correction.delta.total), abs(correction.delta.input) + abs(correction.delta.output))
+            result.unpricedModels.insert("未归属分项修正")
+        }
+        result.isApproximate = result.isApproximate || !session.distributionIsComplete
         return result
     }
 }

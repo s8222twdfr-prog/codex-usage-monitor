@@ -63,7 +63,8 @@ import Testing
     let indexer = UsageIndexer(dataDirectory: root, storeURL: store)
     let first = try await indexer.refresh()
     #expect(first.currentSession?.total.total == 110)
-    #expect(first.currentSession?.isRunning == true)
+    #expect(first.currentSession?.activeTurnID == "turn-1")
+    #expect(first.currentSession?.isRunning == false) // Historical open turn is stale.
     #expect(first.currentSession?.projectID == "/work/Token monitor")
     #expect(first.currentSession?.conversationTitle == "项目分析功能")
     #expect(first.currentSession?.reasoningEffort == "medium")
@@ -171,7 +172,8 @@ import Testing
     #expect(MonitorSnapshot(sessions: [root, child, review]).currentSession?.id == "root")
 }
 
-@Test func realDataSmokeTestWhenConfigured() async throws {
+@Test(.enabled(if: ProcessInfo.processInfo.environment["CODEX_MONITOR_REAL_DATA_DIR"] != nil))
+func realDataSmokeTestWhenConfigured() async throws {
     let environment = ProcessInfo.processInfo.environment
     guard let dataPath = environment["CODEX_MONITOR_REAL_DATA_DIR"],
           let storePath = environment["CODEX_MONITOR_REAL_STORE"] else { return }

@@ -100,7 +100,7 @@ public enum QuotaPlanner {
         history: [QuotaUsageSample],
         now: Date = Date()
     ) -> QuotaUsagePlan? {
-        guard let quota,
+        guard let quota, quota.isCurrent(at: now),
               quota.kind == .weekly,
               quota.windowMinutes > 0,
               let cycleEnd = quota.resetsAt,

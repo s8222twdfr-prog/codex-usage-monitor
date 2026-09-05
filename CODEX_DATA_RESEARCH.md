@@ -1,198 +1,66 @@
 # Codex local data research
 
-Research date: 2026-08-16
-Scope: current macOS Codex rollout schema
+Updated: 2026-09-05. Earlier v6 measurements remain in the engineering log; they are not current performance guarantees.
 
-## Sources inspected
+## Verified inputs
 
-### `~/.codex/sessions/**/*.jsonl`
+The application reads active and archived JSONL rollouts and the local name index. It does not query the private SQLite database or any network service. Only usage, identity, model, lifecycle and quota metadata are persisted.
 
-This is the authoritative source used by the app. Rollout folders can grow to several gigabytes, so a blocking full scan would be a poor first-launch experience.
+The frozen validation set contains 712 files and 7,862,039,990 bytes. Discovery was fixed before calculation; complete newline boundaries and SHA-256 digests are recorded. Ongoing writes to the real directory are outside this snapshot.
 
-Observed outer event types include `session_meta`, `turn_context`, `event_msg`, `response_item`, and `world_state`. The parser reads only the numeric metadata events it needs and discards prompt, response, code, reasoning, and tool-output bodies.
+The first `session_meta.id` identifies the physical rollout's owning task. This matters for forks: 339 frozen files declare `forked_from_id`; all 339 parent sources are present. Copied history can contain another `session_meta` and has rewritten outer timestamps. Subsequent embedded metadata must not replace the child's identity, parent, project or lifecycle.
 
-### `~/.codex/state_5.sqlite`
+The reader obtains the referenced parent's `task_started` IDs, including inherited turns. Matching turns in a fork are copied history. The first new turn ID begins owned activity. Copied cumulative usage supplies the baseline for subsequent differences, but is excluded from the child's total, quota history and compaction count. No UUID timestamp heuristic is used. An unavailable parent leaves an explicit unresolved source state.
 
-The `threads` table contains session metadata such as ID, rollout path, timestamps, model, cwd, and a single `tokens_used` total. It does not expose the complete input/cached/output/reasoning timeline required by this product, so the monitor does not depend on this private database schema.
+This is consistent with the official [rollout recorder](https://github.com/openai/codex/blob/main/codex-rs/rollout/src/recorder.rs), which records fork metadata and inherited history, and [token usage replay](https://github.com/openai/codex/blob/main/codex-rs/app-server/src/request_processors/token_usage_replay.rs), which distinguishes lifecycle replay from new model events.
 
-### `~/.codex/session_index.jsonl`
+## Counter semantics
 
-Observed fields were `id`, `thread_name`, and `updated_at`. It is not sufficient for token or quota monitoring, but the app now uses the local `id → thread_name` mapping solely to label root conversations. It does not retain prompt or response bodies.
+`input_tokens` includes cached input. `reasoning_output_tokens` is part of output. The primary identity is `total_tokens = input_tokens + output_tokens`; cache and reasoning are not extra consumption.
 
-## Verified schemas
+Identical cumulative records add zero. Monotonic totals use component differences. A negative component is recorded separately as a correction and is not passed to ordinary request pricing. An unconfirmed total regression preserves the last trusted state and records the necessary numeric anomaly metadata.
 
-Examples below are reduced to non-content fields and representative values.
+In the inspected live cases, complete counter resets occurred at the first usage of a new turn and the new cumulative values equaled `last_token_usage`. The accumulator only accepts a reset with that lifecycle evidence; a numeric decrease alone is insufficient.
 
-### Session metadata
+Missing numeric fields remain marked as unreported. Optional token fields are decoded independently, so their failure does not discard a valid quota envelope. Missing event timestamps are not assigned to today's trend.
 
-```json
-{
-  "type": "session_meta",
-  "timestamp": "2026-08-16T06:06:51.065Z",
-  "payload": {
-    "id": "<session-id>",
-    "cwd": "/path/to/project",
-    "model_provider": "openai",
-    "cli_version": "<version>",
-    "context_window": 258400
-  }
-}
-```
+The numeric invariant is: owned ordinary point deltas plus unallocated adjustments equal owned session totals. Inherited baselines are separate. The independent reconciliation program evaluates this identity for every session and each token component.
 
-The current model is emitted in a `turn_context` payload:
+## Attribution and cache ratio
 
-```json
-{
-  "type": "turn_context",
-  "payload": {
-    "model": "gpt-5.6-sol",
-    "effort": "high",
-    "cwd": "/path/to/project",
-    "turn_id": "<turn-id>"
-  }
-}
-```
+Model, reasoning effort, tier and request context belong to the event's effective settings. An unknown historical model is never replaced by the session's current model. An initial aggregate that cannot be split into requests is retained as an unallocated snapshot. Costs and date/model distributions therefore have separate coverage limitations.
 
-Spawned task hierarchy is emitted in session metadata. The monitor stores only identifiers and hierarchy labels, never the task prompt:
+Cache hit rate is `sum(cached input) / sum(input)` over one scope. Writes are excluded from the numerator. Zero input, missing cache values and invalid counters produce an unavailable rate. Current-request and cumulative figures are separate; parent-child summaries use owned totals.
 
-```json
-{
-  "payload": {
-    "id": "<child-session-id>",
-    "source": {
-      "subagent": {
-        "thread_spawn": {
-          "parent_thread_id": "<parent-session-id>",
-          "depth": 1,
-          "agent_path": "research",
-          "agent_nickname": "Research"
-        }
-      }
-    }
-  }
-}
-```
+## Quota and time
 
-`thread_settings_applied` can repeat the effective model, `reasoning_effort`, and service tier. Observed effort values include `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. `task_started` and `task_complete` provide lifecycle state used for the “运行中” indicator. A task is shown as running only while its latest lifecycle state is active and its rollout has been updated recently, preventing stale interrupted sessions from appearing permanently active.
+Only a 10,080-minute window with `limit_id=codex` is global weekly quota. Missing IDs are accepted for legacy logs; named model-specific limits are excluded. Invalid percentages are rejected. The recorded capture time, reset time and source usage time are separate from the local refresh check.
 
-### Token usage
+Expired cycles display a waiting state and cannot generate an active usage plan or low-quota notification. Minute clock updates and calendar changes do not cause full source scans. Directory events and the five-minute fallback discover new or moved logs.
 
-```json
-{
-  "type": "event_msg",
-  "payload": {
-    "type": "token_count",
-    "info": {
-      "total_token_usage": {
-        "input_tokens": 120000,
-        "cached_input_tokens": 96000,
-        "cache_write_input_tokens": 0,
-        "output_tokens": 3200,
-        "reasoning_output_tokens": 1400,
-        "total_tokens": 123200
-      },
-      "last_token_usage": {
-        "input_tokens": 32000,
-        "cached_input_tokens": 28000,
-        "output_tokens": 700,
-        "reasoning_output_tokens": 300,
-        "total_tokens": 32700
-      },
-      "model_context_window": 258400
-    }
-  }
-}
-```
+## Index and UI architecture
 
-`total_token_usage` is cumulative within a rollout. `last_token_usage` may repeat even when no new turn usage should be added. The implemented accumulator therefore computes positive deltas from cumulative fields, ignores identical repeats, and starts a new accumulation epoch if all counters reset.
+Schema 7 is stored independently of schema 6. It records normalized directory identity, file identity, complete-line offsets, source verification hashes, raw reported counts, owned points, adjustments and attribution state. Path aliases are normalized before validating an imported store.
 
-### Rate limits
+Files are read in bounded streaming chunks with a 1 MiB line cap. Large message bodies are discarded. Existing summaries remain available while a replacement session is built. Full rebuild uses a separate candidate state and atomic file replacement; conflicts, missing sources, cancellation and write failures do not activate an incomplete rebuild.
 
-Historical logs contained several window shapes, but the current product only surfaces the weekly window:
+File replacement and archive moves are verified against stored content blocks. Ordinary append checks inspect the first and trailing indexed blocks; they rely on the normal append-only rollout contract. A rewrite to an interior block combined with append may require explicit full verification; this is a remaining source-integrity limitation, not cryptographic proof that an entire growing file is immutable.
 
-```json
-{
-  "primary": { "used_percent": 52.0, "window_minutes": 300, "resets_at": 1700000000 },
-  "secondary": { "used_percent": 25.0, "window_minutes": 10080, "resets_at": 1700500000 }
-}
-```
+The indexing actor keeps the full timeline. UI projections group by local day, model, effort, tier, context and attribution. Completed backfills explicitly invalidate older projections. Report construction runs off the main thread; metadata-only changes reuse existing numeric reports. Name history favors the latest valid update timestamp and otherwise append order, so repeated refreshes are no-ops. POSIX canonical paths are used consistently for discovery and persistence; Foundation path aliases otherwise caused unnecessary work after restart.
 
-```json
-{
-  "limit_id": "codex",
-  "limit_name": null,
-  "primary": { "used_percent": 11.0, "window_minutes": 10080, "resets_at": 1700500000 },
-  "secondary": null
-}
-```
+Benchmark bundles reject monitoring when their explicit temporary data/store environment is missing. This protects against native tools relaunching a test copy outside its harness. The native UI connector did trigger such a relaunch during validation; the owned process was stopped and its generated default v7 index was preserved under a separate isolation name. See the implementation report for the incident and recovery evidence.
 
-The same window length can belong to a different, model-specific quota:
+## Reference pricing
 
-```json
-{
-  "limit_id": "codex_bengalfox",
-  "limit_name": "GPT-5.3-Codex-Spark",
-  "primary": { "used_percent": 0.0, "window_minutes": 10080, "resets_at": 1700600000 },
-  "secondary": null
-}
-```
+The price snapshot was verified on 2026-09-05. USD per million tokens:
 
-The parser classifies by `limit_id` and `window_minutes`, not by primary/secondary position:
+| Model | Input | Cache read | Cache write | Output |
+|---|---:|---:|---:|---:|
+| Astra | 10 | 1 | 12.5 | 50 |
+| Sol | 4 | 0.4 | 5 | 20 |
+| Terra | 2 | 0.2 | 2.5 | 12 |
+| Luna | 0.2 | 0.02 | 0.25 | 1.2 |
 
-- `limit_id = codex` plus 10,080 minutes → global weekly window
-- missing `limit_id` plus 10,080 minutes → legacy-compatible global weekly fallback
-- other named limits, including `codex_bengalfox` → excluded from the global quota and planning history
-- other durations → ignored by the current product
+Sources: [Astra](https://developers.openai.com/api/docs/models/gpt-6-astra), [Sol](https://developers.openai.com/api/docs/models/gpt-5.6-sol), [Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra), [Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna), [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching), [Fast mode](https://developers.openai.com/api/docs/guides/fast-mode).
 
-The UI calculates `remaining = 100 - used_percent`. It never derives quota from Token counts.
-
-For planning, schema v6 stores timestamped weekly quota samples together with `limit_id` and `limit_name`. During fast historical bootstrap it reads the prefix and latest usable snapshot of each rollout instead of scanning every rate-limit line in multi-gigabyte archives; newly appended events are then recorded incrementally. Observed reset timestamps for the active cycle can differ by about one second, so samples within five seconds of the latest reset are treated as one cycle. The authoritative value remains the latest cumulative `used_percent` from `limit_id = codex`; daily bars are derived from changes between captured samples.
-
-### Compaction
-
-Both `context_compacted` event messages and `compaction` response items were found. The monitor records count and most recent timestamp without retaining compacted content. Fast bootstrap uses a chunked structural scan across the complete file so compactions beyond the first metadata block are not missed.
-
-## Metric classification
-
-| Metric | Classification | Basis |
-|---|---|---|
-| Session token totals and components | Exact | Latest cumulative `total_token_usage` |
-| New token deltas | Exact | Difference between successive cumulative totals |
-| Weekly used and remaining | Exact | `limit_id = codex` 10,080-minute `rate_limits` event plus arithmetic complement |
-| Reset time/countdown | Exact/Derived | `resets_at`; countdown is local time arithmetic |
-| Weekly cumulative plan | Derived | Linear elapsed-time reference across the authoritative 10,080-minute reset window |
-| Daily quota use | Derived | Positive change between timestamped cumulative weekly quota samples, aligned to 24-hour cycle segments |
-| Dynamic daily suggestion | Derived | Remaining percentage divided by remaining 24-hour equivalents |
-| Cycle-end projection | Estimated | Current cumulative percentage divided by elapsed-cycle fraction; hidden during the first six hours |
-| Model/project/session timestamps | Exact/Derived | Event metadata; project identity is the standardized full cwd; the UI shows its basename |
-| Parent/child task hierarchy | Exact | `thread_spawn.parent_thread_id`, depth, path and optional nickname |
-| Conversation title | Exact | Local `session_index.jsonl` ID-to-name mapping |
-| Model/reasoning-effort breakdown | Exact/Derived | Effective turn context bound to each cumulative Token delta; fast historical snapshots use the latest observed setting |
-| Running task state | Exact/Derived | Lifecycle event plus a recent-activity guard |
-| Context pressure | Derived | Latest request input ÷ `model_context_window`; UI labels this as a recent-request estimate rather than authoritative retained context |
-| Cache ratio | Derived | Cached input ÷ input |
-| Today/history after install | Exact | Timestamped cumulative deltas |
-| Pre-install day attribution after fast bootstrap | Derived | Latest cumulative snapshot assigned to latest event day |
-| API-equivalent cost | Estimated | Model/tier/context-aware public API rates applied separately to uncached input, cache read/write and output |
-| Token-to-Codex-quota conversion | Unavailable | No reliable conversion exists |
-
-API-equivalent cost is intentionally separate from Codex subscription usage. It excludes tool-call fees and any billing metadata not present in the rollout. Unknown or inferred models are surfaced as partial/approximate estimates instead of being silently assigned a price. Pricing snapshot: 2026-08-16, from <https://developers.openai.com/api/docs/pricing>.
-
-## Permissions
-
-The Swift Package build is not App-Sandbox entitled. It reads `~/.codex` using normal user permissions and writes only its own Application Support index. This avoids requesting broader Full Disk Access and does not weaken system-wide protections. A future Mac App Store build would need a user-selected `~/.codex` folder plus a persisted security-scoped bookmark.
-
-## Adopted architecture
-
-- Tolerant `CodexEventParser` with optional fields and unknown-event handling
-- Strict `TokenAccumulator` based on cumulative deltas
-- Fast bootstrap from session prefix + latest token/lifecycle snapshots, followed by parent-model inheritance for spawned tasks that omit their model
-- Project → conversation → linked-subtask aggregation; unlinked automated tasks remain in project totals without being assigned to an invented parent conversation
-- Persistent per-file byte offsets
-- Streaming full rebuild with 1MB per-line cap, which skips huge content lines
-- File-system watch of the active rollout/current-day folder plus a five-minute discovery fallback
-- Local Codable schema-v6 index containing only numeric usage metadata, identified global-quota snapshots, and project/session identifiers
-
-The v6 migration on the 5.2GB development archive completed in about 19 seconds using sparse historical quota sampling, versus roughly 64 seconds when every historical rate-limit line was parsed. Its rebuilt history contained only `limit_id = codex`; an interleaved 0% Spark event could no longer overwrite the verified 20% global quota. Subsequent incremental startup returned to about one second on the same machine. This preserves accurate current cumulative quota and a useful planning history without turning ordinary startup into a full archival analytics scan.
-
-Official OpenAI pricing distinguishes input, cached input, cache write and output pricing. The estimator preserves those classes and never converts Token totals into an invented Codex quota percentage: <https://developers.openai.com/api/docs/pricing>.
+For Astra, request input above 272,000 multiplies input/cache rates by 2 and output by 1.5. Fast and its supported legacy `priority` alias multiply applicable rates by 2; batch/flex multiply Standard by 0.5. Unknown tiers remain unpriced. Missing tier, context or cache-write information is explicitly approximate. The Sol price is promotional reference pricing; historical subscription charges are not reconstructed.

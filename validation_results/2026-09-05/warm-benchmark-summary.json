@@ -1,0 +1,182 @@
+{
+  "candidate": {
+    "label": "CandidateWarm",
+    "binary_sha256": "c0195fe502cf6cf470c968e39f81e6b8053ac4afe98a40c1b1ec937b01a3766c",
+    "elapsed_s": 1801.234700667,
+    "samples": 893,
+    "ready": {
+      "indexing": false,
+      "publishedAt": 1788588536.5844212,
+      "sessionCount": 700,
+      "total": 110000
+    },
+    "final": {
+      "indexing": false,
+      "publishedAt": 1788589750.7699208,
+      "sessionCount": 700,
+      "total": 437800
+    },
+    "rss_mib_median": 153.234375,
+    "phases": {
+      "idle": {
+        "samples": 298,
+        "duration_s": 598.889,
+        "cpu_median": 0.0,
+        "cpu_p95": 0.0,
+        "cpu_seconds": 0.42999999999999994,
+        "rss_mib_median": 153.203125,
+        "rss_mib_first": 231.953125,
+        "rss_mib_last": 153.234375,
+        "rss_mib_max": 231.953125
+      },
+      "replay": {
+        "samples": 297,
+        "duration_s": 597.2149999999999,
+        "cpu_median": 0.7,
+        "cpu_p95": 1.1,
+        "cpu_seconds": 26.810000000000002,
+        "rss_mib_median": 145.734375,
+        "rss_mib_first": 153.4375,
+        "rss_mib_last": 145.890625,
+        "rss_mib_max": 199.953125
+      },
+      "settle": {
+        "samples": 298,
+        "duration_s": 599.0709999999999,
+        "cpu_median": 0.0,
+        "cpu_p95": 0.0,
+        "cpu_seconds": 0.46999999999999886,
+        "rss_mib_median": 162.578125,
+        "rss_mib_first": 145.890625,
+        "rss_mib_last": 162.578125,
+        "rss_mib_max": 200.3125
+      }
+    },
+    "observed_index_replacements": [
+      {
+        "at_s": 298.233,
+        "phase": "idle",
+        "resulting_index_bytes": 17383074
+      },
+      {
+        "at_s": 604.942,
+        "phase": "replay",
+        "resulting_index_bytes": 17383308
+      },
+      {
+        "at_s": 905.501,
+        "phase": "replay",
+        "resulting_index_bytes": 17418015
+      },
+      {
+        "at_s": 1222.313,
+        "phase": "settle",
+        "resulting_index_bytes": 17452484
+      }
+    ],
+    "estimated_index_serialization_bytes": 69636881,
+    "publication_delay_s": {
+      "count": 297,
+      "p95": 1.0460691452026367,
+      "maximum": 1.0583100318908691
+    },
+    "warm_restart": true
+  },
+  "baseline": {
+    "label": "BaselineWarm",
+    "binary_sha256": "3d1d462cf2b5c5c52693b141a687bd5a503538900bb9c78dfb888c9b89629484",
+    "elapsed_s": 1801.702384958,
+    "samples": 893,
+    "ready": {
+      "indexing": false,
+      "publishedAt": 1788588550.155304,
+      "sessionCount": 700,
+      "total": 110000
+    },
+    "final": {
+      "indexing": false,
+      "publishedAt": 1788590104.0838618,
+      "sessionCount": 700,
+      "total": 437800
+    },
+    "rss_mib_median": 181.609375,
+    "phases": {
+      "idle": {
+        "samples": 298,
+        "duration_s": 598.991,
+        "cpu_median": 0.0,
+        "cpu_p95": 0.0,
+        "cpu_seconds": 0.44000000000000006,
+        "rss_mib_median": 197.46875,
+        "rss_mib_first": 202.578125,
+        "rss_mib_last": 197.46875,
+        "rss_mib_max": 202.578125
+      },
+      "replay": {
+        "samples": 297,
+        "duration_s": 597.394,
+        "cpu_median": 1.8,
+        "cpu_p95": 2.4,
+        "cpu_seconds": 48.72,
+        "rss_mib_median": 163.265625,
+        "rss_mib_first": 197.546875,
+        "rss_mib_last": 163.28125,
+        "rss_mib_max": 220.671875
+      },
+      "settle": {
+        "samples": 298,
+        "duration_s": 599.2440000000001,
+        "cpu_median": 0.0,
+        "cpu_p95": 0.0,
+        "cpu_seconds": 0.759999999999998,
+        "rss_mib_median": 181.609375,
+        "rss_mib_first": 163.28125,
+        "rss_mib_last": 208.859375,
+        "rss_mib_max": 220.921875
+      }
+    },
+    "observed_index_replacements": [
+      {
+        "at_s": 298.397,
+        "phase": "idle",
+        "resulting_index_bytes": 19047072
+      },
+      {
+        "at_s": 603.027,
+        "phase": "replay",
+        "resulting_index_bytes": 19047072
+      },
+      {
+        "at_s": 903.603,
+        "phase": "replay",
+        "resulting_index_bytes": 19085638
+      },
+      {
+        "at_s": 1222.618,
+        "phase": "settle",
+        "resulting_index_bytes": 19124209
+      },
+      {
+        "at_s": 1539.444,
+        "phase": "settle",
+        "resulting_index_bytes": 19124209
+      }
+    ],
+    "estimated_index_serialization_bytes": 95428200,
+    "publication_delay_s": {
+      "count": 297,
+      "p95": 1.1343421936035156,
+      "maximum": 1.159444808959961
+    },
+    "warm_restart": true
+  },
+  "same_initial_and_final_raw_bytes": true,
+  "cpu_replay_reduction_percent": 44.97126436781609,
+  "rss_median_reduction_percent": 15.624193409618858,
+  "limitations": [
+    "Publication is a main-actor snapshot timestamp, not a measured onscreen frame.",
+    "Serialized index bytes are an estimate from atomic replacement sizes, not physical disk I/O.",
+    "Only one paired run per setup; OS background load and memory reclamation affect RSS.",
+    "Interactive window state could not be independently verified because the native UI connector timed out."
+  ]
+}
