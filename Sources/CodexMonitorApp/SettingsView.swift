@@ -6,6 +6,7 @@ struct SettingsView: View {
     @AppStorage("launchAtLogin") private var launchAtLogin = false
     @AppStorage("showDockIcon") private var showDockIcon = false
     @AppStorage("notifyQuota") private var notifyQuota = false
+    @AppStorage("notifyUsagePlan") private var notifyUsagePlan = false
     @State private var showClearConfirmation = false
 
     var body: some View {
@@ -27,20 +28,37 @@ struct SettingsView: View {
 
             Form {
                 Picker("菜单栏显示", selection: $model.menuDisplay) {
-                    ForEach(MonitorViewModel.MenuDisplayMode.allCases) { mode in
+                    ForEach(MonitorViewModel.MenuDisplayMode.allCases.filter { model.showUsagePlan || $0 != .pace }) { mode in
                         Text(mode.label).tag(mode)
                     }
                 }
                 LabeledContent("当前预览") {
                     if model.menuDisplay == .iconOnly {
-                        Label("仅显示图标", systemImage: "gauge.with.dots.needle.33percent")
+                        HStack { TokenRingMark(colorful: false).frame(width: 17, height: 17); Text("仅显示图标") }
                     } else {
-                        Label(model.menuTitle, systemImage: "gauge.with.dots.needle.33percent")
-                            .labelStyle(.titleAndIcon)
-                            .monospacedDigit()
+                        HStack {
+                            TokenRingMark(colorful: false).frame(width: 17, height: 17)
+                            Text(model.menuTitle).monospacedDigit()
+                        }
                     }
                 }
                 Text("剩余百分比只读取 Codex 的每周额度事件，绝不会用 Token 总量换算额度。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Divider()
+                Picker("弹窗图表", selection: $model.chartDimension) {
+                    ForEach(MonitorViewModel.ChartDimension.allCases) { Text($0.label).tag($0) }
+                }
+                Picker("Token 指标", selection: $model.chartMetric) {
+                    ForEach(UsageMetric.allCases) { Text($0.label).tag($0) }
+                }
+                Picker("默认时间范围", selection: $model.chartRange) {
+                    ForEach(MonitorViewModel.ChartRange.allCases) { Text($0.label).tag($0) }
+                }
+                Toggle("统计自动审查任务", isOn: $model.includeAutomatedTasks)
+                Toggle("显示 API 等值成本", isOn: $model.showCost)
+                Toggle("显示每周用量规划", isOn: $model.showUsagePlan)
+                Text("这些选项会同时应用于菜单栏弹窗和详细面板。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -52,7 +70,11 @@ struct SettingsView: View {
                     .onChange(of: notifyQuota) { _, value in
                         if value { NotificationManager.shared.requestAuthorization() }
                     }
-                Text("每个额度周期只提醒一次，重置时间变化后才会再次提醒。")
+                Toggle("用量节奏超过计划时通知", isOn: $notifyUsagePlan)
+                    .onChange(of: notifyUsagePlan) { _, value in
+                        if value { NotificationManager.shared.requestAuthorization() }
+                    }
+                Text("额度不足按周期提醒一次；用量规划的黄色与红色等级分别最多提醒一次。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -63,6 +85,9 @@ struct SettingsView: View {
                 Label("所有分析都在这台 Mac 上完成", systemImage: "lock.shield")
                     .font(.headline)
                 Text("Codex 用量监控只读取数字用量元数据，不保存提示词、回复、源代码或命令输出，也不会调用 API 或发起网络请求。")
+                    .foregroundStyle(.secondary)
+                Text("成本使用内置的 OpenAI Standard API 价格表，仅为等值估算；无法识别的模型会明确标为未计价。")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                 Divider()
                 HStack {

@@ -24,10 +24,14 @@ struct MenuPopoverView: View {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    SourceIntegrityNote(issues: model.snapshot.indexingIssues)
                     quotaSection
-                    if let session = model.snapshot.currentSession { currentSession(session) }
+                    if model.showUsagePlan, let plan = model.quotaPlan {
+                        usagePlanSection(plan)
+                    }
+                    if let session = model.currentSession { currentSession(session) }
                     else { unavailableSection(title: "当前对话", message: "尚未索引到 Codex 对话。") }
-                    todaySection
+                    usageDetailSection
                     diagnosticsSection
                 }
                 .padding(18)
@@ -35,17 +39,18 @@ struct MenuPopoverView: View {
             Divider()
             footer
         }
-        .frame(height: 650)
+        .frame(height: 690)
     }
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "gauge.with.dots.needle.33percent")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(MonitorTheme.accent)
+            TokenRingMark()
+                .frame(width: 20, height: 20)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Codex 用量监控").font(.headline)
-                Text(model.isRefreshing ? "正在更新本地索引…" : "本地统计 · 不调用 API")
+                Text(model.isRefreshing
+                     ? (model.snapshot.sessions.isEmpty ? "首次建立本地索引…" : "正在同步新增记录…")
+                     : "本地统计 · 不调用 API")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -68,14 +73,103 @@ struct MenuPopoverView: View {
     private var quotaSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel("每周额度", classification: "真实数据")
-            WeeklyQuotaView(quota: model.snapshot.quotaByKind[.weekly])
+            WeeklyQuotaView(quota: model.currentQuota)
+            if let recorded = model.snapshot.quotaByKind[.weekly] {
+                Text("额度记录：" + recorded.capturedAt.formatted(date: .abbreviated, time: .shortened) + (model.currentQuota == nil ? " · 等待新周期数据" : ""))
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func usagePlanSection(_ plan: QuotaUsagePlan) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            SectionLabel("本周期节奏", classification: "真实累计 · 衍生计划")
+            HStack(spacing: 16) {
+                planMetric("已用", plan.actualUsedPercent)
+                planMetric("计划", plan.plannedUsedPercent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(plan.paceDifference > 0 ? "快于计划" : "计划余裕")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(UsageFormatters.percent(abs(plan.paceDifference)))
+                        .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(planStatusColor(plan.status))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.quaternary)
+                    Capsule()
+                        .fill(planStatusColor(plan.status).opacity(0.78))
+                        .frame(width: geometry.size.width * min(plan.actualUsedPercent / 100, 1))
+                    Rectangle()
+                        .fill(.primary.opacity(0.7))
+                        .frame(width: 2, height: 12)
+                        .offset(x: geometry.size.width * min(plan.plannedUsedPercent / 100, 1) - 1)
+                }
+            }
+            .frame(height: 8)
+            HStack {
+                Text("本周期日 \(UsageFormatters.percent(plan.currentDayUsedPercent)) / 参考 \(UsageFormatters.percent(plan.nominalDailyPercent))")
+                Spacer()
+                Text("动态建议 \(UsageFormatters.percent(plan.dynamicDailyPercent)) / 24h")
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func planMetric(_ label: String, _ value: Double) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(UsageFormatters.percent(value))
+                .font(.system(size: 16, weight: .semibold, design: .monospaced))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func planStatusColor(_ status: QuotaPlanStatus) -> Color {
+        switch status {
+        case .onTrack: MonitorTheme.healthy
+        case .caution: MonitorTheme.warning
+        case .critical: MonitorTheme.critical
         }
     }
 
     private func currentSession(_ session: SessionRecord) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Divider()
-            SectionLabel("当前对话", classification: "真实数据")
+            HStack {
+                SectionLabel("当前对话", classification: session.isRunning ? "运行中" : "最近活跃")
+                Spacer()
+                if model.currentSessionCandidates.count > 1 {
+                    Menu {
+                        if model.isCurrentSessionPinned {
+                            Button("自动选择最近活跃对话") {
+                                model.useAutomaticCurrentSession()
+                            }
+                            Divider()
+                        }
+                        ForEach(model.currentSessionCandidates.prefix(12)) { candidate in
+                            Button {
+                                model.selectCurrentSession(candidate.id)
+                            } label: {
+                                if candidate.id == session.id {
+                                    Label(candidate.conversationLabel, systemImage: "checkmark")
+                                } else {
+                                    Text(candidate.conversationLabel)
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .help("切换当前对话")
+                }
+            }
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(UsageFormatters.compactTokens(session.total.total))
@@ -86,10 +180,14 @@ struct MenuPopoverView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    Text(session.conversationLabel)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
                 }
                 Spacer()
                 if let modelName = session.model {
-                    Text(modelName)
+                    Text(session.modelIsInferred ? "\(modelName) · 推断" : modelName)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }
@@ -100,6 +198,25 @@ struct MenuPopoverView: View {
                 TokenMetric(label: "输出", value: session.total.output)
                 TokenMetric(label: "推理", value: session.total.reasoning)
             }
+            if model.showCost {
+                let estimate = PricingCatalog.estimate(session: session)
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("API 等值成本").font(.caption).foregroundStyle(.secondary)
+                        Text(UsageFormatters.cost(estimate))
+                            .font(.system(size: 18, weight: .semibold, design: .monospaced))
+                    }
+                    Spacer()
+                    if estimate.isPartial {
+                        Text("含未计价用量").font(.caption2).foregroundStyle(MonitorTheme.warning)
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                CacheMetricView(label: "任务累计命中率", usage: session.total)
+                CacheMetricView(label: "最近请求命中率", usage: session.lastRequest)
+            }
+            Text("主任务累计 · " + session.qualityLabel).font(.caption2).foregroundStyle(.secondary)
             contextView(session)
         }
     }
@@ -109,8 +226,8 @@ struct MenuPopoverView: View {
         if let used = session.contextUsed, let window = session.contextWindow, let fraction = session.contextFraction {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("上下文").font(.caption).foregroundStyle(.secondary)
-                    Text("衍生数据").font(.system(size: 8, weight: .medium)).foregroundStyle(.tertiary)
+                    Text("最近请求上下文").font(.caption).foregroundStyle(.secondary)
+                    Text("估算").font(.system(size: 8, weight: .medium)).foregroundStyle(.tertiary)
                     Spacer()
                     Text("\(UsageFormatters.compactTokens(used)) / \(UsageFormatters.compactTokens(window))")
                         .font(.caption.monospacedDigit())
@@ -122,6 +239,9 @@ struct MenuPopoverView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
+                Text("依据最近一次请求输入 · 更新于 \((session.lastUsageAt?.formatted(date: .omitted, time: .shortened) ?? "不可用"))")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
             }
         } else {
             Text("上下文数据不可用")
@@ -130,11 +250,18 @@ struct MenuPopoverView: View {
         }
     }
 
-    private var todaySection: some View {
+    private var usageDetailSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Divider()
-            SectionLabel("今天", classification: "安装后精确")
-            let today = model.snapshot.today
+            HStack {
+                SectionLabel("用量详情", classification: "可归属记录 · 悬停查看数值")
+                Picker("统计维度", selection: $model.chartDimension) {
+                    ForEach(MonitorViewModel.ChartDimension.allCases) { Text($0.label).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 96)
+            }
+            let today = model.globalAnalysis[30]?.daily.last
             HStack(alignment: .firstTextBaseline) {
                 Text(UsageFormatters.compactTokens(today?.usage.total ?? 0))
                     .font(.system(size: 24, weight: .bold, design: .rounded))
@@ -144,20 +271,37 @@ struct MenuPopoverView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            Chart(model.snapshot.daily.suffix(7)) { item in
-                BarMark(x: .value("日期", item.date, unit: .day), y: .value("Token", item.usage.total))
-                    .foregroundStyle(MonitorTheme.accent.opacity(Calendar.current.isDateInToday(item.date) ? 1 : 0.38))
-                    .cornerRadius(2)
+            HStack {
+                Picker("Token 指标", selection: $model.chartMetric) {
+                    ForEach(UsageMetric.allCases) { Text($0.label).tag($0) }
+                }
+                .labelsHidden()
+                Picker("时间范围", selection: $model.chartRange) {
+                    ForEach(MonitorViewModel.ChartRange.allCases) { Text($0.label).tag($0) }
+                }
+                .labelsHidden()
+                Spacer()
             }
-            .chartXAxis(.hidden)
-            .chartYAxis(.hidden)
-            .frame(height: 42)
+            CacheMetricView(label: "今日缓存命中率", usage: today?.usage)
+            DataQualityNote(sessions: model.visibleSessions)
+            if model.chartDimension == .date {
+                let data = model.globalAnalysis[30]?.daily ?? []
+                DateUsageChart(data: Array(data.suffix(model.chartRange.rawValue)), metric: model.chartMetric, compact: true)
+            } else {
+                let projects = model.globalAnalysis[model.chartRange.rawValue]?.projects ?? []
+                if projects.isEmpty {
+                    Text("所选时间范围内暂无项目用量")
+                        .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 76)
+                } else {
+                    ProjectUsageChart(data: projects, metric: model.chartMetric, compact: true)
+                }
+            }
         }
     }
 
     @ViewBuilder
     private var diagnosticsSection: some View {
-        let diagnostics = DiagnosticsEngine.analyze(model.snapshot.currentSession)
+        let diagnostics = DiagnosticsEngine.analyze(model.currentSession)
         if !diagnostics.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Divider()
@@ -218,9 +362,9 @@ private struct WeeklyQuotaView: View {
                         .stroke(MonitorTheme.quotaColor(quota.remainingPercent), style: StrokeStyle(lineWidth: 7, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                     VStack(spacing: -1) {
-                        Text("\(Int(quota.remainingPercent.rounded()))")
-                            .font(.system(size: 27, weight: .bold, design: .rounded))
-                        Text("% 剩余").font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
+                        Text(UsageFormatters.percent(quota.remainingPercent))
+                            .font(.system(size: 23, weight: .bold, design: .rounded))
+                        Text("剩余").font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
                     }
                 } else {
                     Image(systemName: "minus").foregroundStyle(.tertiary)
@@ -231,7 +375,7 @@ private struct WeeklyQuotaView: View {
                 Text(quota == nil ? "额度数据不可用" : "本周剩余额度")
                     .font(.headline)
                 if let quota {
-                    Text("已使用 \(Int(quota.usedPercent.rounded()))%")
+                    Text("已使用 \(UsageFormatters.percent(quota.usedPercent))")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
                     Text(UsageFormatters.countdown(to: quota.resetsAt))
@@ -254,9 +398,8 @@ private struct OnboardingView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            Image(systemName: "gauge.with.dots.needle.33percent")
-                .font(.system(size: 34, weight: .semibold))
-                .foregroundStyle(MonitorTheme.accent)
+            TokenRingMark()
+                .frame(width: 42, height: 42)
             VStack(alignment: .leading, spacing: 7) {
                 Text("监控 Codex 用量")
                     .font(.system(size: 24, weight: .bold, design: .rounded))

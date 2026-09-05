@@ -1,18 +1,30 @@
 #!/bin/zsh
 set -euo pipefail
-
 PROJECT_DIR="${0:A:h:h}"
-APP_DIR="$PROJECT_DIR/dist/Codex 用量监控.app"
-CONTENTS_DIR="$APP_DIR/Contents"
-
+APP_DIR="${1:-$PROJECT_DIR/dist/candidates/Codex 用量监控 1.5.0-rc2.app}"
+BUILD_DIR="${2:-$PROJECT_DIR/.build}"
+if [[ -e "$APP_DIR" ]]; then
+  print -u2 "Output already exists; choose a new candidate path: $APP_DIR"
+  exit 1
+fi
+STAGING_DIR="$(mktemp -d /private/tmp/codex-monitor-package.XXXXXX)"
+STAGED_APP="$STAGING_DIR/Codex 用量监控.app"
+CONTENTS_DIR="$STAGED_APP/Contents"
 cd "$PROJECT_DIR"
-export SWIFTPM_MODULECACHE_OVERRIDE="$PROJECT_DIR/.build/module-cache"
-export CLANG_MODULE_CACHE_PATH="$PROJECT_DIR/.build/clang-cache"
-swift build -c release --disable-sandbox
+export SWIFTPM_MODULECACHE_OVERRIDE="$BUILD_DIR/module-cache"
+export CLANG_MODULE_CACHE_PATH="$BUILD_DIR/clang-cache"
+swift build -c release --disable-sandbox --scratch-path "$BUILD_DIR"
 mkdir -p "$CONTENTS_DIR/MacOS" "$CONTENTS_DIR/Resources"
-cp "$PROJECT_DIR/.build/release/CodexMonitor" "$CONTENTS_DIR/MacOS/CodexMonitor"
-cp "$PROJECT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+cp "$BUILD_DIR/release/CodexMonitor" "$CONTENTS_DIR/MacOS/CodexMonitor"
+cp Resources/Info.plist "$CONTENTS_DIR/Info.plist"
+cp Resources/AppIcon.icns "$CONTENTS_DIR/Resources/AppIcon.icns"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier local.codexmonitor.candidate' "$CONTENTS_DIR/Info.plist"
+xattr -cr "$STAGED_APP"
+codesign --force --deep --sign - "$STAGED_APP"
+codesign --verify --deep --strict "$STAGED_APP"
+mkdir -p "${APP_DIR:h}"
+ditto "$STAGED_APP" "$APP_DIR"
 xattr -cr "$APP_DIR"
-codesign --force --deep --sign - "$APP_DIR"
-
-echo "$APP_DIR"
+codesign --verify --deep "$APP_DIR"
+print "$APP_DIR"
+print "Verified staging copy retained at: $STAGED_APP"

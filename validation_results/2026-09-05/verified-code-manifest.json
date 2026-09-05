@@ -1,0 +1,259 @@
+{
+  "version": "1.5.0-rc2",
+  "build": "10",
+  "baseline_commit": "187ce36fbf31f0e558df57ddb0783f341a695ee4",
+  "source_files": [
+    {
+      "path": "Package.swift",
+      "bytes": 819,
+      "sha256": "fe9435e0b83c108dde1bb37a58e890c85a4181ac50b9e72790b94bbe379c470f"
+    },
+    {
+      "path": "Resources/AppIcon.icns",
+      "bytes": 2159583,
+      "sha256": "6c5140b7c3057c6a6c843a6ee673278c1abbd4915317f986ef2043a88b39315d"
+    },
+    {
+      "path": "Resources/AppIcon.iconset/icon_128x128.png",
+      "bytes": 29675,
+      "sha256": "f128896a1a279b11eef8ad912cf0e1707a6a38b91bc36552ab3ef737b9e9d883"
+    },
+    {
+      "path": "Resources/AppIcon.iconset/icon_128x128@2x.png",
+      "bytes": 99711,
+      "sha256": "d7e80e4fe6e7dab728ba3568769c9f5771ba0c9cda1737f41b81161871ca415b"
+    },
+    {
+      "path": "Resources/AppIcon.iconset/icon_16x16.png",
+      "bytes": 971,
+      "sha256": "210c2fbb57fc321ccfc02435c0ca2244bb9de5c33a0f0102f9c0ed2e9788d8ff"
+    },
+    {
+      "path": "Resources/AppIcon.iconset/icon_16x16@2x.png",
+      "bytes": 2749,
+      "sha256": "fb99af8b76ce97b8f8fef4ddb3362910f405d0ad4384758c7a43efb9593e1dc6"
+    },
+    {
+      "path": "Resources/AppIcon.iconset/icon_256x256.png",
+      "bytes": 99711,
+      "sha256": "d7e80e4fe6e7dab728ba3568769c9f5771ba0c9cda1737f41b81161871ca415b"
+    },
+    {
+      "path": "Resources/AppIcon.iconset/icon_256x256@2x.png",
+      "bytes": 361541,
+      "sha256": "7976fd7d9eb299bff4a84fbcf41938b057906fa2c4e8e92c7b227220077102ce"
+    },
+    {
+      "path": "Resources/AppIcon.iconset/icon_32x32.png",
+      "bytes": 2749,
+      "sha256": "fb99af8b76ce97b8f8fef4ddb3362910f405d0ad4384758c7a43efb9593e1dc6"
+    },
+    {
+      "path": "Resources/AppIcon.iconset/icon_32x32@2x.png",
+      "bytes": 8677,
+      "sha256": "4eb02141742289dc7682450ee2e99b6e80c4c08360a90bb0dd49ca60b3053a6c"
+    },
+    {
+      "path": "Resources/AppIcon.iconset/icon_512x512.png",
+      "bytes": 361541,
+      "sha256": "7976fd7d9eb299bff4a84fbcf41938b057906fa2c4e8e92c7b227220077102ce"
+    },
+    {
+      "path": "Resources/AppIcon.iconset/icon_512x512@2x.png",
+      "bytes": 1465980,
+      "sha256": "f720a46cf22c1e5282f5c8681947aa322d41683a20013fa99634e62ecabfcc13"
+    },
+    {
+      "path": "Resources/AppIcon.png",
+      "bytes": 1329657,
+      "sha256": "abed6680cc397e17c4d798fbfcd0fb9fe15e5abb440171da601fdb07cb201206"
+    },
+    {
+      "path": "Resources/Info.plist",
+      "bytes": 1052,
+      "sha256": "9cbc3708652cc93c52bce2e7d787554daade91a8f2452e65d263cbbb3d4cf924"
+    },
+    {
+      "path": "Sources/CodexMonitorApp/CacheMetricView.swift",
+      "bytes": 1659,
+      "sha256": "d7c0478d956df7b5819b2626dca3fe1adb1dc63f14345a1b737f8b5195871299"
+    },
+    {
+      "path": "Sources/CodexMonitorApp/CodexMonitorApp.swift",
+      "bytes": 1662,
+      "sha256": "a811192f2522195a74943597c2d64e764c46d0452fe33b245f8de858abdde90d"
+    },
+    {
+      "path": "Sources/CodexMonitorApp/DashboardView.swift",
+      "bytes": 39323,
+      "sha256": "b69ce36f61cdc54d9d892a729812748ecf68117ead8a1848de0e6b0f43502276"
+    },
+    {
+      "path": "Sources/CodexMonitorApp/DesignSystem.swift",
+      "bytes": 2817,
+      "sha256": "a521927ded7046de2de5cd110577d6fe70a7893af32eccb4da23dd65fa257789"
+    },
+    {
+      "path": "Sources/CodexMonitorApp/MenuPopoverView.swift",
+      "bytes": 19482,
+      "sha256": "19533e8b62ada6f695355bbbda291c56b6cc65fd4a534a0c59253882a567d7de"
+    },
+    {
+      "path": "Sources/CodexMonitorApp/MonitorViewModel.swift",
+      "bytes": 22804,
+      "sha256": "4a3a4492f50c3145cb1b89afe86b16c7c964423634f1059be4dcd072a10e2def"
+    },
+    {
+      "path": "Sources/CodexMonitorApp/NativeUIAudit.swift",
+      "bytes": 3335,
+      "sha256": "8012403b08e39a5a730858f35af94fe04caf114d3ae560f903d7e60068f98bfb"
+    },
+    {
+      "path": "Sources/CodexMonitorApp/QAMetrics.swift",
+      "bytes": 1461,
+      "sha256": "c59ffba272eb2d81e058e4d414c373864e7654087adbb50a6592e7c152768443"
+    },
+    {
+      "path": "Sources/CodexMonitorApp/QuotaPlanningView.swift",
+      "bytes": 13048,
+      "sha256": "3383de037556cdabbeae3d3d7f34faaf4a73d71193ce9565d9b39af0059bc790"
+    },
+    {
+      "path": "Sources/CodexMonitorApp/SettingsView.swift",
+      "bytes": 5873,
+      "sha256": "cad0ddd31521bf42e05080467594be4f2e2de37ca540ccef115ae773c0dfe1d5"
+    },
+    {
+      "path": "Sources/CodexMonitorApp/UsageCharts.swift",
+      "bytes": 13205,
+      "sha256": "38fa20385b53e22330747ff8718d06c6868dc4089237b759ea129d9a8f8c8d56"
+    },
+    {
+      "path": "Sources/CodexMonitorAudit/main.swift",
+      "bytes": 3329,
+      "sha256": "a6655b25c589aafcf4ae2800eccb6eea93e82c42457c070f09893b88793f3863"
+    },
+    {
+      "path": "Sources/CodexMonitorCore/CodexEventParser.swift",
+      "bytes": 13047,
+      "sha256": "6796a75746b6428c2228afe913c288e6c943dabcdb56d15a81111c49d281f548"
+    },
+    {
+      "path": "Sources/CodexMonitorCore/CostEstimator.swift",
+      "bytes": 7635,
+      "sha256": "b6094cd3fa38a8cca85edca88df0d372ed311fbc3d2564d40dc9e89709715875"
+    },
+    {
+      "path": "Sources/CodexMonitorCore/Diagnostics.swift",
+      "bytes": 1367,
+      "sha256": "053bf002942df0805a299ddcf93142171229db1b41cd1377deda055d837ab896"
+    },
+    {
+      "path": "Sources/CodexMonitorCore/Formatters.swift",
+      "bytes": 2977,
+      "sha256": "da249303fecbf727ec5f143443aadd1ff506bc56cfa01a5add64f30b9eb2817c"
+    },
+    {
+      "path": "Sources/CodexMonitorCore/JSONLStreamReader.swift",
+      "bytes": 1869,
+      "sha256": "1fd429d45b1634da88e81235d0037b44d3a967211f6fc2287a00451e4e555de6"
+    },
+    {
+      "path": "Sources/CodexMonitorCore/Models.swift",
+      "bytes": 15995,
+      "sha256": "17bd8cf9b318194f8d9eb8a1221e6c206ed3338370a74b7269d43b032edbcce3"
+    },
+    {
+      "path": "Sources/CodexMonitorCore/QuotaPlanning.swift",
+      "bytes": 8128,
+      "sha256": "740973cd72bde5574c49578a09873c3db94878eca4fe5d04f7d5c2b8c4940bb0"
+    },
+    {
+      "path": "Sources/CodexMonitorCore/ScopeAnalysis.swift",
+      "bytes": 1762,
+      "sha256": "01f8ed51bba36b50e0e45fc207baba1b78b5b78cfe6572733345fc3e4440ab0d"
+    },
+    {
+      "path": "Sources/CodexMonitorCore/SessionIngestor.swift",
+      "bytes": 7152,
+      "sha256": "f6d8c3610d7ffc67b0250f677d787010f392d6fb4906bfb76d4a613e7543af52"
+    },
+    {
+      "path": "Sources/CodexMonitorCore/SourceStamp.swift",
+      "bytes": 3679,
+      "sha256": "9d3440a5c11ff83c611e38dc01f1ab609191a9469c06e4217bf6d5d9ce7d9aaf"
+    },
+    {
+      "path": "Sources/CodexMonitorCore/TokenAccumulator.swift",
+      "bytes": 1329,
+      "sha256": "3874455e69e3a7c1a543d380d36fb8b625a6d5ca7411c7d903d31c4e5c5d7319"
+    },
+    {
+      "path": "Sources/CodexMonitorCore/UsageAggregation.swift",
+      "bytes": 12129,
+      "sha256": "a90be2557ed0d00274f6155c5dcd025c54cfb5d8d900bf3b0eca840cd5e236fa"
+    },
+    {
+      "path": "Sources/CodexMonitorCore/UsageIndexer.swift",
+      "bytes": 32989,
+      "sha256": "68d82ef2e3776dd90dece32126d52da025b23f73190c3e994607e8d56b100154"
+    },
+    {
+      "path": "Tests/CodexMonitorCoreTests/CodexEventParserTests.swift",
+      "bytes": 5731,
+      "sha256": "b587cdc660a00828c8e3e60a774706f85464e39cebb2007c3a71bb551083d2c5"
+    },
+    {
+      "path": "Tests/CodexMonitorCoreTests/CostEstimatorTests.swift",
+      "bytes": 4674,
+      "sha256": "fca4a56c9f1b185ea3a284edcaa756358d2a32b58c8f196f50529a4257656756"
+    },
+    {
+      "path": "Tests/CodexMonitorCoreTests/IndexerTests.swift",
+      "bytes": 11799,
+      "sha256": "fb0d028c822c1fcb5620361c038734b5b7cd687cbdd41dd2b3eb8270aabf3f4d"
+    },
+    {
+      "path": "Tests/CodexMonitorCoreTests/QuotaPlanningTests.swift",
+      "bytes": 3641,
+      "sha256": "305c9168564d333f2a066faad44d0184c1f0b5c5f590eac9eb9b438ddc1f854a"
+    },
+    {
+      "path": "Tests/CodexMonitorCoreTests/RemediationTests.swift",
+      "bytes": 24807,
+      "sha256": "f414d609e090b2af2ffafa4c2f6749eabec7c01ea8c024d6ab6ca58257bc9490"
+    },
+    {
+      "path": "Tests/CodexMonitorCoreTests/TokenAccumulatorTests.swift",
+      "bytes": 1647,
+      "sha256": "f5f9882cf41031262457e5033759f94371bb5c02676c4dd0828cf099892d7a88"
+    },
+    {
+      "path": "scripts/package_app.sh",
+      "bytes": 1302,
+      "sha256": "bd76ab655664c052c1b2cde7246d99ce962ce0b2a397b1bd563c5811bceec8db"
+    },
+    {
+      "path": "scripts/validation/freeze_sources.py",
+      "bytes": 1657,
+      "sha256": "2046a01a98458a5fc1c275d21083e243e7d2ba24926af6cfa31f00e59312644f"
+    },
+    {
+      "path": "scripts/validation/native_benchmark.py",
+      "bytes": 9637,
+      "sha256": "d5b8bde06cb7c68d9cdffec2c76ea50f8584cf8336f5acfc1c2e0f23d6885716"
+    },
+    {
+      "path": "scripts/validation/reconcile_frozen.py",
+      "bytes": 4716,
+      "sha256": "ce5938df92c47eaf2786abb54306d1661915471b1fad2603d7c274050f62ed20"
+    },
+    {
+      "path": "scripts/validation/summarize_benchmark.py",
+      "bytes": 4783,
+      "sha256": "08f6c19401be658642ac20aabf58fadd228c31d6a6a44d64ccc617b7bade111a"
+    }
+  ],
+  "code_unchanged_since_validation": true,
+  "local_package_sha256": "5f90fd857e3b233cd6534232240c5ad31decc0e33b5a49c8caad4c485e7fd3e6"
+}

@@ -1,0 +1,133 @@
+warning: /Users/LOCAL_USER/Library/org.swift.swiftpm/configuration is not accessible or not writable, disabling user-level cache features.
+warning: /Users/LOCAL_USER/Library/org.swift.swiftpm/security is not accessible or not writable, disabling user-level cache features.
+warning: /Users/LOCAL_USER/Library/Caches/org.swift.swiftpm is not accessible or not writable, disabling user-level cache features.
+warning: 'token monitor': failed storing manifest for 'token monitor' in cache: attempt to write a readonly database
+[0/1] Planning build
+Building for debugging...
+[0/7] Write sources
+[1/7] Write swift-version--58304C5D6DBC2206.txt
+[3/7] Compiling CodexMonitorApp MonitorViewModel.swift
+[4/7] Emitting module CodexMonitorApp
+[5/7] Compiling CodexMonitorApp NativeUIAudit.swift
+[5/8] Write Objects.LinkFileList
+[6/8] Linking CodexMonitor
+[7/8] Applying CodexMonitor
+Build complete! (1.41s)
+Test Suite 'All tests' started at 2026-09-05 20:51:39.792.
+Test Suite 'All tests' passed at 2026-09-05 20:51:39.795.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.002) seconds
+􀟈  Test run started.
+􀄵  Testing Library Version: 1902
+􀄵  Target Platform: arm64e-apple-macos14.0
+􀟈  Test regressionAstraHasExplicitPricing() started.
+􀟈  Test regressionLargeFileModelSwitchIsNotAssignedToOldModel() started.
+􀟈  Test persistedSourcesDoNotChangeOnRestart() started.
+􀟈  Test usageBreakdownSeparatesModelAndReasoningEffort() started.
+􀟈  Test forkHistoryPreservesChildIdentityAndCountsOnlyOwnedUsage() started.
+􀟈  Test cancelledRebuildLeavesPersistedSnapshotAvailable() started.
+􀟈  Test modelAndLongContextPricingUseEventValues() started.
+􀟈  Test quotaPlanTreatsProjectionOnlyOverrunAsCaution() started.
+􀟈  Test concurrentActiveSourcesBothReceiveIncrementalUpdates() started.
+􀟈  Test quotaPlanUsesCumulativePaceAndDynamicDailyBudget() started.
+􀟈  Test standardSolCostUsesSeparateTokenBucketsWithoutDoubleCountingReasoning() started.
+􀙟  Test realDataSmokeTestWhenConfigured() skipped.
+􀟈  Test dayChangeRefreshesOnlyPresentation() started.
+􀟈  Test forkWithoutParentDoesNotGuessInheritedBoundary() started.
+􀟈  Test parsesSchemaVariationWithoutRateLimits() started.
+􀟈  Test unchangedRefreshDoesNotRewriteIndex() started.
+􀟈  Test parsesSubagentHierarchyLifecycleAndServiceTier() started.
+􀟈  Test indexCannotCrossDataDirectories() started.
+􀟈  Test lifecycleConfirmsResetAndAdjustmentsReconcile() started.
+􀟈  Test failedRebuildWriteLeavesActiveSnapshotIntact() started.
+􀟈  Test regressionArchivedRebuildPreservesUsage() started.
+􀟈  Test parsesTokenCountAndWeeklyQuota() started.
+􀟈  Test missingSourceRetainsTotalAndRejectsRebuild() started.
+􀟈  Test ignoresModelSpecificWeeklyQuotaForGlobalUsage() started.
+􀟈  Test incompleteNewSourceIsWatchedAndDiscoveredAfterAppend() started.
+􀟈  Test conflictingSourcesBlockReplacementAndRebuild() started.
+􀟈  Test indexerQuickBootstrapsAndThenReadsOnlyAppend() started.
+􀟈  Test migrationAcceptsPathAliasesAndPreservesV6File() started.
+􀟈  Test modelSpecificQuotaCannotOverwriteGlobalWeeklyQuota() started.
+􀟈  Test parserToleratesMalformedUnknownAndMissingFields() started.
+􀟈  Test weightedMissingCacheDoesNotBecomeZeroPercent() started.
+􀟈  Test regressionInvalidCacheIsUnavailable() started.
+􀟈  Test duplicateAndExtendedArchiveAreCountedOnce() started.
+􀟈  Test restartReplaysOnlyUnpersistedAppend() started.
+􀟈  Test olderRenameTimestampCannotReplaceTheLatestName() started.
+􀟈  Test optionalCounterFailurePreservesTotalsAndQuota() started.
+􀟈  Test cumulativeIncreaseCountsOnlyDelta() started.
+􀟈  Test unconfirmedRegressionHoldsTrustedTotal() started.
+􀟈  Test projectAggregationSumsTasksAndPreservesHierarchy() started.
+􀟈  Test dailyAggregationRespectsTimezoneAndMidnight() started.
+􀟈  Test largeSourceMetadataWithinLineLimitIsReadable() started.
+􀟈  Test quotaPlanAttributesDailyDeltasAndEscalatesPace() started.
+􀟈  Test unlinkedAutomatedTasksDoNotPretendToBeConversations() started.
+􀟈  Test quotaPlanRequiresAnActiveResetWindow() started.
+􀟈  Test thirdDuplicateCannotClearAnExistingSourceConflict() started.
+􀟈  Test quickBootstrapCountsCompactionsOutsidePrefix() started.
+􀟈  Test expiredQuotaWaitsForANewCycle() started.
+􀟈  Test regressionSingleComponentCorrectionDoesNotRecount() started.
+􀟈  Test currentSessionIgnoresNewerSubtasksAndAutomatedReviews() started.
+􀟈  Test duplicateTokenEventAddsNothing() started.
+􀟈  Test jsonlReaderHandlesAppendAndIncompleteLine() started.
+􀟈  Test cachedAndReasoningTokensRemainSeparate() started.
+􀟈  Test longContextAndUnknownModelsAreMarkedCorrectly() started.
+􀟈  Test sameSizeRewriteIsFlaggedWithoutReplacingTotals() started.
+􀟈  Test regressionRenameHistoryIsNoOpOnSecondRefresh() started.
+􀟈  Test cumulativeResetStartsNewEpoch() started.
+􁁛  Test regressionAstraHasExplicitPricing() passed after 0.029 seconds.
+􁁛  Test parsesSchemaVariationWithoutRateLimits() passed after 0.032 seconds.
+􁁛  Test quotaPlanUsesCumulativePaceAndDynamicDailyBudget() passed after 0.032 seconds.
+􁁛  Test quotaPlanTreatsProjectionOnlyOverrunAsCaution() passed after 0.032 seconds.
+􁁛  Test standardSolCostUsesSeparateTokenBucketsWithoutDoubleCountingReasoning() passed after 0.032 seconds.
+􁁛  Test parsesSubagentHierarchyLifecycleAndServiceTier() passed after 0.032 seconds.
+􁁛  Test usageBreakdownSeparatesModelAndReasoningEffort() passed after 0.033 seconds.
+􁁛  Test forkWithoutParentDoesNotGuessInheritedBoundary() passed after 0.033 seconds.
+􁁛  Test modelAndLongContextPricingUseEventValues() passed after 0.033 seconds.
+􁁛  Test parsesTokenCountAndWeeklyQuota() passed after 0.033 seconds.
+􁁛  Test dayChangeRefreshesOnlyPresentation() passed after 0.033 seconds.
+􁁛  Test unchangedRefreshDoesNotRewriteIndex() passed after 0.033 seconds.
+􁁛  Test ignoresModelSpecificWeeklyQuotaForGlobalUsage() passed after 0.033 seconds.
+􁁛  Test indexCannotCrossDataDirectories() passed after 0.033 seconds.
+􁁛  Test lifecycleConfirmsResetAndAdjustmentsReconcile() passed after 0.033 seconds.
+􁁛  Test concurrentActiveSourcesBothReceiveIncrementalUpdates() passed after 0.033 seconds.
+􁁛  Test incompleteNewSourceIsWatchedAndDiscoveredAfterAppend() passed after 0.033 seconds.
+􁁛  Test missingSourceRetainsTotalAndRejectsRebuild() passed after 0.033 seconds.
+􁁛  Test parserToleratesMalformedUnknownAndMissingFields() passed after 0.033 seconds.
+􁁛  Test regressionInvalidCacheIsUnavailable() passed after 0.033 seconds.
+􁁛  Test weightedMissingCacheDoesNotBecomeZeroPercent() passed after 0.033 seconds.
+􁁛  Test forkHistoryPreservesChildIdentityAndCountsOnlyOwnedUsage() passed after 0.033 seconds.
+􁁛  Test regressionArchivedRebuildPreservesUsage() passed after 0.033 seconds.
+􁁛  Test migrationAcceptsPathAliasesAndPreservesV6File() passed after 0.033 seconds.
+􁁛  Test optionalCounterFailurePreservesTotalsAndQuota() passed after 0.033 seconds.
+􁁛  Test cumulativeIncreaseCountsOnlyDelta() passed after 0.033 seconds.
+􁁛  Test unconfirmedRegressionHoldsTrustedTotal() passed after 0.033 seconds.
+􁁛  Test projectAggregationSumsTasksAndPreservesHierarchy() passed after 0.033 seconds.
+􁁛  Test dailyAggregationRespectsTimezoneAndMidnight() passed after 0.033 seconds.
+􁁛  Test conflictingSourcesBlockReplacementAndRebuild() passed after 0.033 seconds.
+􁁛  Test unlinkedAutomatedTasksDoNotPretendToBeConversations() passed after 0.033 seconds.
+􁁛  Test indexerQuickBootstrapsAndThenReadsOnlyAppend() passed after 0.033 seconds.
+􁁛  Test quotaPlanAttributesDailyDeltasAndEscalatesPace() passed after 0.033 seconds.
+􁁛  Test quotaPlanRequiresAnActiveResetWindow() passed after 0.033 seconds.
+􁁛  Test modelSpecificQuotaCannotOverwriteGlobalWeeklyQuota() passed after 0.033 seconds.
+􁁛  Test expiredQuotaWaitsForANewCycle() passed after 0.033 seconds.
+􁁛  Test regressionSingleComponentCorrectionDoesNotRecount() passed after 0.033 seconds.
+􁁛  Test currentSessionIgnoresNewerSubtasksAndAutomatedReviews() passed after 0.033 seconds.
+􁁛  Test duplicateTokenEventAddsNothing() passed after 0.033 seconds.
+􁁛  Test jsonlReaderHandlesAppendAndIncompleteLine() passed after 0.033 seconds.
+􁁛  Test cachedAndReasoningTokensRemainSeparate() passed after 0.033 seconds.
+􁁛  Test longContextAndUnknownModelsAreMarkedCorrectly() passed after 0.033 seconds.
+􁁛  Test olderRenameTimestampCannotReplaceTheLatestName() passed after 0.033 seconds.
+􁁛  Test restartReplaysOnlyUnpersistedAppend() passed after 0.033 seconds.
+􁁛  Test cumulativeResetStartsNewEpoch() passed after 0.033 seconds.
+􁁛  Test duplicateAndExtendedArchiveAreCountedOnce() passed after 0.033 seconds.
+􁁛  Test cancelledRebuildLeavesPersistedSnapshotAvailable() passed after 0.035 seconds.
+􁁛  Test sameSizeRewriteIsFlaggedWithoutReplacingTotals() passed after 0.035 seconds.
+􁁛  Test largeSourceMetadataWithinLineLimitIsReadable() passed after 0.036 seconds.
+􁁛  Test regressionLargeFileModelSwitchIsNotAssignedToOldModel() passed after 0.037 seconds.
+􁁛  Test regressionRenameHistoryIsNoOpOnSecondRefresh() passed after 0.037 seconds.
+􁁛  Test thirdDuplicateCannotClearAnExistingSourceConflict() passed after 0.038 seconds.
+􁁛  Test quickBootstrapCountsCompactionsOutsidePrefix() passed after 0.054 seconds.
+􁁛  Test failedRebuildWriteLeavesActiveSnapshotIntact() passed after 0.117 seconds.
+􁁛  Test persistedSourcesDoNotChangeOnRestart() passed after 0.136 seconds.
+􁁛  Test run with 56 tests in 0 suites passed after 0.136 seconds.

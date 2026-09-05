@@ -1,0 +1,17 @@
+{
+  "elapsed_seconds": 601.666275791,
+  "samples": 299,
+  "cpu_median_percent": 0.0,
+  "cpu_p95_percent": 0.0,
+  "observed_index_replacements": 0,
+  "rss_mib_median": 33.28125,
+  "expected_total": 110000,
+  "published_final": {
+    "indexing": false,
+    "publishedAt": 1788612084.31733,
+    "sessionCount": 700,
+    "total": 110000
+  },
+  "binary_sha256": "c4bca84477d7abcd1f3735a932e34e997c9aeffe76a3d26a27681cc49f3651fe",
+  "note": "Follow-up idle measurement after canonical-path repair. No paired memory comparison inferred."
+}

@@ -14,21 +14,26 @@ struct CodexMonitorApp: App {
                 title: model.menuTitle,
                 iconOnly: model.menuDisplay == .iconOnly
             )
+            .task { model.start() }
         }
         .menuBarExtraStyle(.window)
 
         Window("Codex 用量监控", id: "dashboard") {
-            DashboardView()
-                .environmentObject(model)
-                .frame(minWidth: 880, minHeight: 620)
+            dashboard
         }
-        .defaultSize(width: 980, height: 700)
+        .defaultSize(width: 1120, height: 780)
 
         Settings {
             SettingsView()
                 .environmentObject(model)
-                .frame(width: 520, height: 430)
+                .frame(width: 560, height: 540)
         }
+    }
+
+    private var dashboard: some View {
+        DashboardView()
+            .environmentObject(model)
+            .frame(minWidth: 980, minHeight: 680)
     }
 }
 
@@ -38,18 +43,19 @@ private struct MenuBarStatusLabel: View {
 
     var body: some View {
         if iconOnly {
-            Image(systemName: "gauge.with.dots.needle.33percent")
+            TokenRingMark(colorful: false)
+                .frame(width: 17, height: 17)
                 .accessibilityLabel("Codex 用量监控")
         } else {
-            Label {
+            HStack(spacing: 5) {
+                TokenRingMark(colorful: false)
+                    .frame(width: 17, height: 17)
                 Text(title)
                     .font(.system(.body, design: .monospaced))
                     .monospacedDigit()
-            } icon: {
-                Image(systemName: "gauge.with.dots.needle.33percent")
             }
-            .labelStyle(.titleAndIcon)
             .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("Codex 用量监控 \(title)")
         }
     }
 }
